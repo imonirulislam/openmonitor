@@ -1,4 +1,4 @@
-import { db, desc, eq, schema } from "@openmonitor/db";
+import { db, desc, eq, inArray, schema, sql } from "@openmonitor/db";
 import {
   Button,
   Card,
@@ -17,10 +17,12 @@ import {
   SectionTitle,
   Select,
 } from "@openmonitor/ui";
+import { inviteToken, isUuid, LIMITS } from "@openmonitor/validators";
 import { headers } from "next/headers";
 import { CopyButton } from "~/components/copy-button";
 import { MembersTable } from "~/components/members-table";
-import { inviteMember } from "~/lib/actions/users";
+import { inviteMember, revokeInvite } from "~/lib/actions/users";
+import { isOperator } from "~/lib/operator";
 import { getCurrentWorkspace } from "~/lib/workspace";
 
 export default async function MembersPage({
@@ -47,10 +49,13 @@ export default async function MembersPage({
     .where(eq(schema.workspaceMembers.workspaceId, ws.workspaceId))
     .orderBy(desc(schema.workspaceMembers.createdAt));
 
+  const pending = isAdmin ? await pendingInvites(ws.workspaceId) : [];
+  const canSetActive = isAdmin && isOperator(ws.email);
+
   // Build the invite link from the request host so it works on whatever
   // hostname the admin app is served from (localhost, custom domain, etc).
   let inviteUrl: string | null = null;
-  if (invited && token) {
+  if (isAdmin && invited && inviteToken.safeParse(token).success) {
     const h = await headers();
     const proto = h.get("x-forwarded-proto") ?? "http";
     const host = h.get("host") ?? "localhost:5001";
@@ -86,15 +91,16 @@ export default async function MembersPage({
           <FormCardHeader>
             <FormCardTitle>Invite member</FormCardTitle>
             <FormCardDescription>
-              Adds the user to this workspace. If they already have an account, they're added
-              immediately at the role you choose. If not, you'll get a one-time link to share.
+              Someone new gets a one-time link to set a password, which you pass on yourself.
+              Someone who already has an account accepts the invite from their own account settings;
+              no link is created for them.
             </FormCardDescription>
           </FormCardHeader>
           <FormCardContent>
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="email">Email</Label>
-                <Input id="email" name="email" type="email" required />
+                <Input id="email" name="email" type="email" maxLength={LIMITS.email} required />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="role">Role</Label>
@@ -107,7 +113,12 @@ export default async function MembersPage({
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="name">Display name (optional)</Label>
-              <Input id="name" name="name" placeholder="Leave blank to let them choose" />
+              <Input
+                id="name"
+                name="name"
+                maxLength={LIMITS.name}
+                placeholder="Leave blank to let them choose"
+              />
             </div>
           </FormCardContent>
           <FormCardFooter>
@@ -115,6 +126,30 @@ export default async function MembersPage({
             <Button type="submit">Send invite</Button>
           </FormCardFooter>
         </FormCard>
+      ) : null}
+
+      {pending.length > 0 ? (
+        <div className="flex flex-col gap-3">
+          <SectionLabel>Pending invites ({pending.length})</SectionLabel>
+          <Card className="divide-y divide-border">
+            {pending.map((p) => (
+              <div key={p.userId} className="flex items-center justify-between gap-3 px-4 py-2">
+                <div className="flex min-w-0 flex-col">
+                  <span className="truncate text-xs">{p.email}</span>
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {p.role} · {p.hasAccount ? "accepts from their account" : "invite link"}
+                    {p.expired ? " · expired" : ""}
+                  </span>
+                </div>
+                <form action={revokeInvite.bind(null, p.userId)}>
+                  <Button variant="ghost" size="sm" type="submit" className="text-xs">
+                    Revoke
+                  </Button>
+                </form>
+              </div>
+            ))}
+          </Card>
+        </div>
       ) : null}
 
       <div className="flex flex-col gap-3">
@@ -129,9 +164,53 @@ export default async function MembersPage({
             lastLoginAt: m.lastLoginAt?.toISOString() ?? null,
             isSelf: m.userId === ws.userId,
             canEdit: isAdmin && m.userId !== ws.userId,
+            canSetActive,
           }))}
         />
       </div>
     </div>
   );
+}
+
+type PendingInvite = {
+  userId: string;
+  email: string;
+  role: string;
+  hasAccount: boolean;
+  expired: boolean;
+};
+
+/** Invites live in verification_tokens as `<invite|join>:<workspace>:<user>:<role>`. */
+async function pendingInvites(workspaceId: string): Promise<PendingInvite[]> {
+  const tokens = await db()
+    .select({
+      identifier: schema.verificationTokens.identifier,
+      expires: schema.verificationTokens.expires,
+    })
+    .from(schema.verificationTokens)
+    .where(
+      sql`${schema.verificationTokens.identifier} LIKE ${`invite:${workspaceId}:%`} OR ${schema.verificationTokens.identifier} LIKE ${`join:${workspaceId}:%`}`,
+    );
+
+  const parsed = tokens.flatMap((t) => {
+    const [kind, , userId, role] = t.identifier.split(":");
+    if (!isUuid(userId) || !role) return [];
+    return [{ userId, role, hasAccount: kind === "join", expired: t.expires < new Date() }];
+  });
+  if (parsed.length === 0) return [];
+
+  const users = await db()
+    .select({ id: schema.users.id, email: schema.users.email })
+    .from(schema.users)
+    .where(
+      inArray(
+        schema.users.id,
+        parsed.map((p) => p.userId),
+      ),
+    );
+  const emails = new Map(users.map((u) => [u.id, u.email]));
+  return parsed.flatMap((p) => {
+    const email = emails.get(p.userId);
+    return email ? [{ ...p, email }] : [];
+  });
 }

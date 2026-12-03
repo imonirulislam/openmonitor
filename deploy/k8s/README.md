@@ -28,6 +28,12 @@ kubectl apply -f deploy/k8s/namespace.yaml
 
 # 2. Secrets (replace the example with your real secret-management flow first)
 kubectl apply -f deploy/k8s/secrets.example.yaml
+#    AUTH_SECRET, PROBE_API_KEY, PAGE_UNLOCK_SECRET and CRON_SECRET are empty in the
+#    example; fill each one (./deploy/gen-secrets.sh). api will not start without
+#    PROBE_API_KEY and PAGE_UNLOCK_SECRET. The other two fail quietly: web starts but
+#    every sign-in fails without AUTH_SECRET, and with CRON_SECRET empty the cron
+#    endpoints on api and notifier refuse every call.
+#    Set OPERATOR_EMAILS too, or nobody sees Settings -> System.
 
 # 3. Migrate the database
 kubectl apply -f deploy/k8s/migrate-job.yaml --replace
@@ -37,6 +43,7 @@ kubectl -n open-monitor wait --for=condition=complete --timeout=120s job/db-migr
 kubectl apply -f deploy/k8s/api.yaml
 kubectl apply -f deploy/k8s/notifier.yaml
 kubectl apply -f deploy/k8s/checker.yaml
+#    web.yaml: set NEXT_PUBLIC_STATUS_PAGE_URL and NEXT_PUBLIC_API_URL to the public origins
 kubectl apply -f deploy/k8s/web.yaml
 kubectl apply -f deploy/k8s/status-page.yaml
 

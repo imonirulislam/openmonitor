@@ -11,6 +11,7 @@ import {
   FormCardHeader,
   FormCardTitle,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { PlusIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useFormStatus } from "react-dom";
@@ -77,6 +78,10 @@ export function PageComponentsForm({
       .map((c) => c.monitorId)
       .filter((id): id is string => id !== null),
   );
+
+  const pageFull = Object.keys(componentsByKey).length >= LIMITS.treeComponents;
+  const ungroupedFull = pageFull || ungroupedKeys.length >= LIMITS.treeListItems;
+  const groupsFull = groupKeys.length >= LIMITS.treeGroups;
 
   function moveTopLevel(next: string[]) {
     const u: string[] = [];
@@ -245,15 +250,27 @@ export function PageComponentsForm({
       </FormCardHeader>
       <FormCardContent>
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={addGroup}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={addGroup}
+            disabled={groupsFull}
+          >
             <PlusIcon /> Add Component Group
           </Button>
-          <AddComponentMenu
-            monitors={monitors}
-            usedMonitorIds={usedMonitorIds}
-            onStatic={addStaticUngrouped}
-            onMonitor={addMonitorUngrouped}
-          />
+          {ungroupedFull ? (
+            <Button type="button" size="sm" variant="outline" disabled>
+              <PlusIcon /> Add Component
+            </Button>
+          ) : (
+            <AddComponentMenu
+              monitors={monitors}
+              usedMonitorIds={usedMonitorIds}
+              onStatic={addStaticUngrouped}
+              onMonitor={addMonitorUngrouped}
+            />
+          )}
         </div>
 
         <Sortable ids={topLevelKeys} onChange={moveTopLevel}>
@@ -286,6 +303,7 @@ export function PageComponentsForm({
                       .filter((c): c is ComponentDraft => Boolean(c))}
                     monitors={monitors}
                     usedMonitorIds={usedMonitorIds}
+                    canAdd={!pageFull && group.componentKeys.length < LIMITS.treeListItems}
                     onChange={(patch) => updateGroup(k, patch)}
                     onDelete={() => deleteGroup(k)}
                     onAddStatic={() => addStaticToGroup(k)}

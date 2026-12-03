@@ -1,4 +1,5 @@
 import { Button, Card, CardContent, Input, Label } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { ActivityIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -38,6 +39,7 @@ export default function SignupPage() {
                 name="email"
                 type="email"
                 autoComplete="email"
+                maxLength={LIMITS.email}
                 required
                 placeholder="you@example.com"
               />
@@ -49,7 +51,8 @@ export default function SignupPage() {
                 name="password"
                 type="password"
                 autoComplete="new-password"
-                minLength={8}
+                minLength={LIMITS.passwordMin}
+                maxLength={LIMITS.passwordMax}
                 required
               />
               <p className="text-muted-foreground text-xs">At least 8 characters.</p>
@@ -60,7 +63,7 @@ export default function SignupPage() {
                 id="workspaceName"
                 name="workspaceName"
                 required
-                maxLength={200}
+                maxLength={LIMITS.name}
                 placeholder="Acme Inc"
               />
             </div>

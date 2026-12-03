@@ -1,24 +1,34 @@
 "use server";
 
 import { hashPassword } from "@openmonitor/auth/password";
-import { and, db, eq, inArray, isReservedSlug, ne, schema } from "@openmonitor/db";
+import { and, db, eq, inArray, ne, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import {
+  cssColor,
+  isUnderDomain,
+  isUuid,
+  LIMITS,
+  legacySlug,
+  name,
+  optionalHttpUrl,
+  optionalLinkUrl,
+  optionalText,
+  pagePassword,
+  publicHostname,
+  safeCss,
+  uuidList,
+} from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logAudit } from "~/lib/audit";
 import { isOperator } from "~/lib/operator";
 import { statusPageSlug } from "~/lib/resolve-entity";
-import { getCurrentWorkspace } from "~/lib/workspace";
+import { newWorkspaceSlug, requireEditor } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
-const slugSchema = z
-  .string()
-  .min(2)
-  .max(80)
-  .regex(/^[a-z0-9-]+$/, "Slug must be lowercase letters, numbers, and dashes only")
-  // The slug is the page's subdomain under STATUS_PAGE_ROOT_DOMAIN.
-  .refine((slug) => !isReservedSlug(slug), "That address is reserved");
+const SLUG_TAKEN = "That address is already taken";
+const DOMAIN_TAKEN = "That domain is already in use";
 
 /**
  * Page slugs are unique across all workspaces because each one is a subdomain.
@@ -35,63 +45,79 @@ async function assertSlugFree(slug: string, destination: string, exceptId?: stri
     )
     .limit(1);
   if (taken) {
-    redirect(withToastRedirect(destination, "That address is already taken", "error"));
+    redirect(withToastRedirect(destination, SLUG_TAKEN, "error"));
   }
 }
 
+/** The toast for a unique-index violation on status_pages, or null for any other error. */
+function uniqueViolationMessage(err: unknown): string | null {
+  // Newer drizzle wraps the driver error, so the pg fields may sit on `cause`.
+  for (const e of [err, (err as { cause?: unknown } | null)?.cause]) {
+    if (typeof e !== "object" || e === null) continue;
+    const pg = e as { code?: unknown; constraint?: unknown; constraint_name?: unknown };
+    if (pg.code !== "23505") continue;
+    const constraint = String(pg.constraint ?? pg.constraint_name ?? "");
+    return constraint.includes("custom_domain") ? DOMAIN_TAKEN : SLUG_TAKEN;
+  }
+  return null;
+}
+
+function envHost(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    return new URL(value).hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A custom domain wins host resolution, so it must never be an address the
+ * platform itself serves: anything under the tenant root (another page's
+ * `<slug>.<root>`), the root itself, or the dashboard and API hosts.
+ */
+function isPlatformHost(domain: string): boolean {
+  const root = (process.env.STATUS_PAGE_ROOT_DOMAIN ?? "").trim().toLowerCase().replace(/^\./, "");
+  const statusHost = envHost(process.env.NEXT_PUBLIC_STATUS_PAGE_URL);
+  const exact = [envHost(process.env.AUTH_URL), envHost(process.env.NEXT_PUBLIC_API_URL)];
+  return (
+    isUnderDomain(domain, root) ||
+    (statusHost !== null && isUnderDomain(domain, statusHost)) ||
+    exact.includes(domain)
+  );
+}
+
+const customDomainSchema = publicHostname().refine(
+  (domain) => !isPlatformHost(domain),
+  "That domain belongs to this platform and cannot be used as a custom domain",
+);
+
+// The slug is validated separately: a new or changed one must be a DNS label,
+// while a stored one that predates that rule has to keep saving.
 const writeSchema = z.object({
-  name: z.string().min(1).max(200),
-  slug: slugSchema,
-  description: z.string().max(2000).optional(),
-  customDomain: z
-    .string()
-    .max(255)
-    // Coarse hostname check — strips empty strings, requires at least a dot.
-    .regex(
-      /^[a-z0-9.-]+\.[a-z]{2,}$/i,
-      "Custom domain must be a valid hostname like status.example.com",
-    )
-    .optional(),
+  name: name(),
+  slug: z.string().trim(),
+  description: optionalText(LIMITS.description),
+  customDomain: customDomainSchema.optional(),
 });
 
 const brandingSchema = z.object({
-  logoUrl: z.string().url().max(2000).optional(),
-  iconUrl: z.string().url().max(2000).optional(),
-  primaryColor: z
-    .string()
-    .max(64)
-    // Allow hex (#abc, #aabbcc), rgb(...), and oklch(...). Anything else gets
-    // rejected at form submit so we never inject arbitrary tokens into the
-    // page <style>.
-    .regex(/^(#[0-9a-fA-F]{3,8}|rgb\([^)]+\)|oklch\([^)]+\))$/, "Use #hex, rgb(…), or oklch(…)")
-    .optional(),
-  customCss: z.string().max(20000).optional(),
+  logoUrl: optionalHttpUrl(),
+  iconUrl: optionalHttpUrl(),
+  // Both land inside a <style> element on the public page. The sink escapes
+  // them again, because rows saved before these rules are served as stored.
+  primaryColor: cssColor().optional(),
+  customCss: safeCss().optional(),
 });
 
 const linksSchema = z.object({
-  // Both URLs are optional and can be `mailto:`, hence not requiring full URL
-  // shape via z.string().url() — coarse-validate format instead.
-  homepageUrl: z
-    .string()
-    .max(2000)
-    .regex(/^(https?:\/\/|mailto:).+/i, "must start with http(s):// or mailto:")
-    .optional(),
-  contactUrl: z
-    .string()
-    .max(2000)
-    .regex(/^(https?:\/\/|mailto:).+/i, "must start with http(s):// or mailto:")
-    .optional(),
+  homepageUrl: optionalLinkUrl(),
+  contactUrl: optionalLinkUrl(),
 });
 
 const monitorSelectionSchema = z.object({
-  monitorIds: z.array(z.string().uuid()).default([]),
+  monitorIds: uuidList().default([]),
 });
-
-async function requireEditor() {
-  const ws = await getCurrentWorkspace();
-  if (ws.role === "viewer") throw new Error("forbidden: editor role required");
-  return ws;
-}
 
 function readIsPublic(formData: FormData): boolean {
   return formData.get("isPublic") === "true";
@@ -114,36 +140,48 @@ export async function createStatusPage(formData: FormData) {
     },
     "/status-pages/new",
   );
+  const slug = parseOrFlash(newWorkspaceSlug(), parsed.slug, "/status-pages/new");
   const isPublic = readIsPublic(formData);
-  await assertSlugFree(parsed.slug, "/status-pages/new");
+  await assertSlugFree(slug, "/status-pages/new");
 
-  const [created] = await db()
+  const result = await db()
     .insert(schema.statusPages)
     .values({
       workspaceId: ws.workspaceId,
-      slug: parsed.slug,
+      slug,
       name: parsed.name,
-      description: parsed.description ?? null,
+      description: parsed.description,
       customDomain: parsed.customDomain ?? null,
       isPublic,
     })
-    .returning({ id: schema.statusPages.id });
+    .returning({ id: schema.statusPages.id })
+    .catch((err: unknown) => {
+      const message = uniqueViolationMessage(err);
+      if (message === null) throw err;
+      return message;
+    });
+  if (typeof result === "string") {
+    redirect(withToastRedirect("/status-pages/new", result, "error"));
+  }
+  const [created] = result;
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "status_page.created",
     targetType: "user", // not in AuditTarget; reuse
     targetId: created?.id,
     targetLabel: parsed.name,
-    metadata: { slug: parsed.slug, isPublic },
+    metadata: { slug, isPublic },
   });
 
   revalidatePath("/status-pages");
-  redirect(withToastRedirect(`/status-pages/${parsed.slug}`, `Created “${parsed.name}”`));
+  redirect(withToastRedirect(`/status-pages/${slug}`, `Created “${parsed.name}”`));
 }
 
 export async function updateStatusPage(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await statusPageSlug(id);
+  const addr = await statusPageSlug(id, ws.workspaceId);
   const cd = (formData.get("customDomain") as string | null)?.trim();
   const parsed = parseOrFlash(
     writeSchema,
@@ -153,22 +191,38 @@ export async function updateStatusPage(id: string, formData: FormData) {
     },
     `/status-pages/${addr}`,
   );
+  const slug =
+    parsed.slug === addr
+      ? parseOrFlash(legacySlug(), parsed.slug, `/status-pages/${addr}`)
+      : parseOrFlash(newWorkspaceSlug(), parsed.slug, `/status-pages/${addr}`);
   const isPublic = readIsPublic(formData);
-  await assertSlugFree(parsed.slug, `/status-pages/${addr}`, id);
+  await assertSlugFree(slug, `/status-pages/${addr}`, id);
 
-  await db()
+  const result = await db()
     .update(schema.statusPages)
     .set({
-      slug: parsed.slug,
+      slug,
       name: parsed.name,
-      description: parsed.description ?? null,
+      description: parsed.description,
       customDomain: parsed.customDomain ?? null,
       isPublic,
       updatedAt: new Date(),
     })
-    .where(pageScope(id, ws.workspaceId));
+    .where(pageScope(id, ws.workspaceId))
+    .returning({ id: schema.statusPages.id })
+    .catch((err: unknown) => {
+      const message = uniqueViolationMessage(err);
+      if (message === null) throw err;
+      return message;
+    });
+  if (typeof result === "string") {
+    redirect(withToastRedirect(`/status-pages/${addr}`, result, "error"));
+  }
+  if (result.length === 0) notFound();
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "status_page.updated",
     targetType: "user",
     targetId: id,
@@ -176,24 +230,26 @@ export async function updateStatusPage(id: string, formData: FormData) {
   });
 
   revalidatePath(`/status-pages/${addr}/edit`);
-  redirect(withToastRedirect(`/status-pages/${addr}/edit`, "Status page saved"));
+  revalidatePath("/status-pages");
+  redirect(withToastRedirect(`/status-pages/${slug}/edit`, "Status page saved"));
 }
 
 export async function deleteStatusPage(id: string): Promise<void> {
   const ws = await requireEditor();
+  if (!isUuid(id)) notFound();
   const [existing] = await db()
-    .select({ name: schema.statusPages.name })
-    .from(schema.statusPages)
+    .delete(schema.statusPages)
     .where(pageScope(id, ws.workspaceId))
-    .limit(1);
-
-  await db().delete(schema.statusPages).where(pageScope(id, ws.workspaceId));
+    .returning({ name: schema.statusPages.name });
+  if (!existing) notFound();
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "status_page.deleted",
     targetType: "user",
     targetId: id,
-    targetLabel: existing?.name ?? null,
+    targetLabel: existing.name,
   });
 
   revalidatePath("/status-pages");
@@ -206,29 +262,31 @@ export async function deleteStatusPage(id: string): Promise<void> {
  * params we use for users so we don't need a second hashing scheme.
  */
 const passwordSchema = z.object({
-  password: z.string().max(200),
+  password: pagePassword(),
 });
 
 export async function setStatusPagePassword(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await statusPageSlug(id);
+  const addr = await statusPageSlug(id, ws.workspaceId);
   const parsed = parseOrFlash(
     passwordSchema,
     Object.fromEntries(formData),
     `/status-pages/${addr}`,
   );
 
-  const trimmed = parsed.password.trim();
-  // Empty password = clear protection. We don't accept whitespace-only as a
-  // password (would be too easy to lock yourself out).
+  const trimmed = parsed.password;
   const passwordHash = trimmed ? await hashPassword(trimmed) : null;
 
   await db()
     .update(schema.statusPages)
     .set({ passwordHash, updatedAt: new Date() })
-    .where(pageScope(id, ws.workspaceId));
+    .where(pageScope(id, ws.workspaceId))
+    .returning({ id: schema.statusPages.id })
+    .then(([row]) => row ?? notFound());
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: trimmed ? "status_page.password_set" : "status_page.password_cleared",
     targetType: "user",
     targetId: id,
@@ -247,16 +305,14 @@ export async function setStatusPagePassword(id: string, formData: FormData) {
 /** Save branding fields (logo, icon, primary color, custom CSS). */
 export async function updateStatusPageBranding(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await statusPageSlug(id);
-  const logoUrl = (formData.get("logoUrl") as string | null)?.trim();
-  const iconUrl = (formData.get("iconUrl") as string | null)?.trim();
+  const addr = await statusPageSlug(id, ws.workspaceId);
   const primaryColor = (formData.get("primaryColor") as string | null)?.trim();
   const customCss = (formData.get("customCss") as string | null) ?? "";
   const parsed = parseOrFlash(
     brandingSchema,
     {
-      logoUrl: logoUrl || undefined,
-      iconUrl: iconUrl || undefined,
+      logoUrl: formData.get("logoUrl"),
+      iconUrl: formData.get("iconUrl"),
       primaryColor: primaryColor || undefined,
       customCss: customCss.trim() ? customCss : undefined,
     },
@@ -266,15 +322,19 @@ export async function updateStatusPageBranding(id: string, formData: FormData) {
   await db()
     .update(schema.statusPages)
     .set({
-      logoUrl: parsed.logoUrl ?? null,
-      iconUrl: parsed.iconUrl ?? null,
+      logoUrl: parsed.logoUrl,
+      iconUrl: parsed.iconUrl,
       primaryColor: parsed.primaryColor ?? null,
       customCss: parsed.customCss ?? null,
       updatedAt: new Date(),
     })
-    .where(pageScope(id, ws.workspaceId));
+    .where(pageScope(id, ws.workspaceId))
+    .returning({ id: schema.statusPages.id })
+    .then(([row]) => row ?? notFound());
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "status_page.branding_updated",
     targetType: "user",
     targetId: id,
@@ -297,15 +357,19 @@ export async function updateStatusPageAttribution(id: string, formData: FormData
   if (!isOperator(ws.email)) {
     throw new Error("forbidden: attribution is managed by the instance operator");
   }
-  const addr = await statusPageSlug(id);
+  const addr = await statusPageSlug(id, ws.workspaceId);
 
   await db()
     .update(schema.statusPages)
     // See monitors.ts — an unchecked box submits nothing at all.
     .set({ showAttribution: formData.get("showAttribution") === "true", updatedAt: new Date() })
-    .where(pageScope(id, ws.workspaceId));
+    .where(pageScope(id, ws.workspaceId))
+    .returning({ id: schema.statusPages.id })
+    .then(([row]) => row ?? notFound());
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "status_page.attribution_updated",
     targetType: "user",
     targetId: id,
@@ -316,14 +380,12 @@ export async function updateStatusPageAttribution(id: string, formData: FormData
 /** Save the optional homepage + contact links. Both can be empty to hide. */
 export async function updateStatusPageLinks(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await statusPageSlug(id);
-  const homepageUrl = (formData.get("homepageUrl") as string | null)?.trim();
-  const contactUrl = (formData.get("contactUrl") as string | null)?.trim();
+  const addr = await statusPageSlug(id, ws.workspaceId);
   const parsed = parseOrFlash(
     linksSchema,
     {
-      homepageUrl: homepageUrl || undefined,
-      contactUrl: contactUrl || undefined,
+      homepageUrl: formData.get("homepageUrl"),
+      contactUrl: formData.get("contactUrl"),
     },
     `/status-pages/${addr}/edit`,
   );
@@ -331,13 +393,17 @@ export async function updateStatusPageLinks(id: string, formData: FormData) {
   await db()
     .update(schema.statusPages)
     .set({
-      homepageUrl: parsed.homepageUrl ?? null,
-      contactUrl: parsed.contactUrl ?? null,
+      homepageUrl: parsed.homepageUrl,
+      contactUrl: parsed.contactUrl,
       updatedAt: new Date(),
     })
-    .where(pageScope(id, ws.workspaceId));
+    .where(pageScope(id, ws.workspaceId))
+    .returning({ id: schema.statusPages.id })
+    .then(([row]) => row ?? notFound());
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "status_page.links_updated",
     targetType: "user",
     targetId: id,
@@ -354,8 +420,8 @@ export async function updateStatusPageLinks(id: string, formData: FormData) {
  */
 export async function setStatusPageMonitors(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await statusPageSlug(id);
-  const monitorIds = formData.getAll("monitorIds").map(String);
+  const addr = await statusPageSlug(id, ws.workspaceId);
+  const monitorIds = formData.getAll("monitorIds").map(String).filter(Boolean);
   const parsed = parseOrFlash(monitorSelectionSchema, { monitorIds }, `/status-pages/${addr}`);
 
   await db().transaction(async (tx) => {
@@ -365,7 +431,7 @@ export async function setStatusPageMonitors(id: string, formData: FormData) {
       .from(schema.statusPages)
       .where(pageScope(id, ws.workspaceId))
       .limit(1);
-    if (!page) throw new Error("status page not found");
+    if (!page) notFound();
 
     // Verify every selected monitor lives in this workspace and pull its
     // name/description as the seed for the page-component row (admins can
@@ -418,6 +484,8 @@ export async function setStatusPageMonitors(id: string, formData: FormData) {
   });
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "status_page.monitors_updated",
     targetType: "user",
     targetId: id,

@@ -20,6 +20,8 @@ spec:
           env:
             - { name: PORT, value: "5002" }
             - { name: NODE_ENV, value: production }
+            # Only when pages are served at <slug>.<root>; same value on web.
+            # - { name: STATUS_PAGE_ROOT_DOMAIN, value: "status.example.com" }
           envFrom:
             - secretRef: { name: open-monitor-secrets }
           readinessProbe:

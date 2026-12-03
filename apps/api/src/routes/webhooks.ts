@@ -46,7 +46,7 @@ webhookRoutes.post("/webhooks/slack", async (c) => {
   // message to the calling user.
   return c.json({
     response_type: "ephemeral",
-    text: `Unknown command \`${command}\`. Try \`/status\`.`,
+    text: `Unknown command \`${inCode(command)}\`. Try \`/status\`.`,
   });
 });
 
@@ -90,12 +90,12 @@ async function renderStatusReply(arg: string) {
     if (!m) {
       return {
         response_type: "ephemeral",
-        text: `No monitor with slug \`${arg}\`.`,
+        text: `No monitor with slug \`${inCode(arg)}\`.`,
       };
     }
     return {
       response_type: "ephemeral",
-      text: `*${m.name}* — ${statusEmoji(m.currentStatus)} \`${m.currentStatus}\` (last checked ${m.lastCheckedAt?.toISOString() ?? "never"})`,
+      text: `*${escapeMrkdwn(m.name)}* — ${statusEmoji(m.currentStatus)} \`${m.currentStatus}\` (last checked ${m.lastCheckedAt?.toISOString() ?? "never"})`,
     };
   }
 
@@ -109,7 +109,7 @@ async function renderStatusReply(arg: string) {
     .where(and(eq(schema.monitors.workspaceId, workspace.id), eq(schema.monitors.enabled, true)));
 
   const lines = monitors.map(
-    (m) => `${statusEmoji(m.currentStatus)} *${m.name}* — \`${m.currentStatus}\``,
+    (m) => `${statusEmoji(m.currentStatus)} *${escapeMrkdwn(m.name)}* — \`${m.currentStatus}\``,
   );
   return {
     response_type: "ephemeral",
@@ -122,4 +122,13 @@ function statusEmoji(status: string): string {
   if (status === "down") return ":red_circle:";
   if (status === "degraded") return ":warning:";
   return ":grey_question:";
+}
+
+// Same three entities as escapeMrkdwn in @openmonitor/notifications, which this app does not depend on.
+function escapeMrkdwn(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function inCode(s: string): string {
+  return escapeMrkdwn(s.slice(0, 100).replace(/`/g, "'"));
 }

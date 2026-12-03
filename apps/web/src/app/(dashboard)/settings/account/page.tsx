@@ -1,3 +1,4 @@
+import { db, inArray, schema, sql } from "@openmonitor/db";
 import {
   Avatar,
   Button,
@@ -15,11 +16,18 @@ import {
   SectionHeader,
   SectionTitle,
 } from "@openmonitor/ui";
-import { changeOwnPassword, updateOwnProfile } from "~/lib/actions/users";
+import { isUuid, LIMITS } from "@openmonitor/validators";
+import {
+  acceptWorkspaceInvite,
+  changeOwnPassword,
+  declineWorkspaceInvite,
+  updateOwnProfile,
+} from "~/lib/actions/users";
 import { getCurrentUser, getCurrentWorkspace } from "~/lib/workspace";
 
 export default async function AccountSettingsPage() {
   const [ws, user] = await Promise.all([getCurrentWorkspace(), getCurrentUser()]);
+  const invites = await workspaceInvites(user.id);
 
   return (
     <div className="flex flex-col gap-6">
@@ -31,6 +39,31 @@ export default async function AccountSettingsPage() {
       </SectionHeader>
 
       <div className="flex flex-col gap-6">
+        {invites.map((invite) => (
+          <FormCard key={invite.workspaceId}>
+            <FormCardHeader>
+              <FormCardTitle>Join {invite.name}</FormCardTitle>
+              <FormCardDescription>
+                You've been invited to this workspace as{" "}
+                <span className="font-mono">{invite.role}</span>.
+              </FormCardDescription>
+            </FormCardHeader>
+            <FormCardFooter>
+              <FormCardFooterInfo>Nothing is shared with them until you accept.</FormCardFooterInfo>
+              <div className="flex gap-2">
+                <form action={declineWorkspaceInvite.bind(null, invite.workspaceId)}>
+                  <Button variant="ghost" type="submit">
+                    Decline
+                  </Button>
+                </form>
+                <form action={acceptWorkspaceInvite.bind(null, invite.workspaceId)}>
+                  <Button type="submit">Accept</Button>
+                </form>
+              </div>
+            </FormCardFooter>
+          </FormCard>
+        ))}
+
         <FormCard asForm action={updateOwnProfile}>
           <FormCardHeader>
             <FormCardTitle>Profile</FormCardTitle>
@@ -54,7 +87,7 @@ export default async function AccountSettingsPage() {
                     id="name"
                     name="name"
                     defaultValue={user.name ?? ""}
-                    maxLength={200}
+                    maxLength={LIMITS.name}
                     placeholder={user.email.split("@")[0]}
                     required
                   />
@@ -101,6 +134,7 @@ export default async function AccountSettingsPage() {
                 name="currentPassword"
                 type="password"
                 autoComplete="current-password"
+                maxLength={LIMITS.passwordMax}
                 required
               />
             </div>
@@ -112,7 +146,8 @@ export default async function AccountSettingsPage() {
                   name="newPassword"
                   type="password"
                   autoComplete="new-password"
-                  minLength={8}
+                  minLength={LIMITS.passwordMin}
+                  maxLength={LIMITS.passwordMax}
                   required
                 />
               </div>
@@ -123,7 +158,8 @@ export default async function AccountSettingsPage() {
                   name="confirmPassword"
                   type="password"
                   autoComplete="new-password"
-                  minLength={8}
+                  minLength={LIMITS.passwordMin}
+                  maxLength={LIMITS.passwordMax}
                   required
                 />
               </div>
@@ -148,4 +184,36 @@ function Meta({ label, value }: { label: string; value: React.ReactNode }) {
       <dd className="font-mono">{value}</dd>
     </div>
   );
+}
+
+/** Pending `join:<workspace>:<user>:<role>` rows addressed to this account. */
+async function workspaceInvites(
+  userId: string,
+): Promise<Array<{ workspaceId: string; name: string; role: string }>> {
+  const tokens = await db()
+    .select({ identifier: schema.verificationTokens.identifier })
+    .from(schema.verificationTokens)
+    .where(
+      sql`${schema.verificationTokens.identifier} LIKE ${`join:%:${userId}:%`} AND ${schema.verificationTokens.expires} > now()`,
+    );
+  const parsed = tokens.flatMap((t) => {
+    const [, workspaceId, , role] = t.identifier.split(":");
+    return isUuid(workspaceId) && role ? [{ workspaceId, role }] : [];
+  });
+  if (parsed.length === 0) return [];
+
+  const workspaces = await db()
+    .select({ id: schema.workspaces.id, name: schema.workspaces.name })
+    .from(schema.workspaces)
+    .where(
+      inArray(
+        schema.workspaces.id,
+        parsed.map((p) => p.workspaceId),
+      ),
+    );
+  const names = new Map(workspaces.map((w) => [w.id, w.name]));
+  return parsed.flatMap((p) => {
+    const name = names.get(p.workspaceId);
+    return name ? [{ ...p, name }] : [];
+  });
 }

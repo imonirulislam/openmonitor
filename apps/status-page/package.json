@@ -12,6 +12,7 @@
   "dependencies": {
     "@openmonitor/api-client": "workspace:*",
     "@openmonitor/ui": "workspace:*",
+    "@openmonitor/validators": "workspace:*",
     "date-fns": "^4.1.0",
     "dotenv": "^16.4.5",
     "lucide-react": "^0.460.0",

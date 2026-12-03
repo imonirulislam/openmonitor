@@ -12,6 +12,7 @@ COPY packages/diagnostics/package.json ./packages/diagnostics/
 COPY packages/notifications/package.json ./packages/notifications/
 COPY packages/regions/package.json ./packages/regions/
 COPY packages/tsconfig/package.json ./packages/tsconfig/
+COPY packages/validators/package.json ./packages/validators/
 COPY packages/ui/package.json ./packages/ui/
 COPY apps/api/package.json ./apps/api/
 COPY apps/notifier/package.json ./apps/notifier/
@@ -30,6 +31,9 @@ COPY apps/web ./apps/web
 ENV DATABASE_URL=postgres://build:build@localhost:5432/build
 ENV AUTH_SECRET=build-time-placeholder-not-used-at-runtime
 ENV SKIP_ENV_VALIDATION=1
+# next.config headers() are baked in at build time; a runtime value does nothing.
+ARG HSTS_INCLUDE_SUBDOMAINS=""
+ENV HSTS_INCLUDE_SUBDOMAINS=$HSTS_INCLUDE_SUBDOMAINS
 RUN bun run --filter @openmonitor/web build
 
 FROM node:22-alpine AS runner

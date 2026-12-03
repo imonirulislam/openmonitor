@@ -43,7 +43,7 @@ export default async function EditMonitorPage({ params }: { params: Promise<{ id
   const [monitor] = await db()
     .select()
     .from(schema.monitors)
-    .where(eq(schema.monitors.id, id))
+    .where(and(eq(schema.monitors.id, id), eq(schema.monitors.workspaceId, workspaceId)))
     .limit(1);
   if (!monitor) notFound();
 

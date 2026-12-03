@@ -148,6 +148,10 @@ DATABASE_URL="postgresql://…-pooler…?sslmode=require" \
 It prints a generated password once. Then set `OPERATOR_EMAILS` on the `web` project to that
 address, or you won't be able to manage shared probe locations.
 
+Mint a token under Settings → Probe locations, put it in `deploy/vm/.env` as `PROBE_TOKEN`
+and re-run the `up -d --build` command. The checker restarts in a loop until then; the rest
+of the stack is unaffected.
+
 Then set on the `web` and `api` Vercel projects:
 
 ```
@@ -159,10 +163,10 @@ CLICKHOUSE_PASSWORD=…
 ## 7. Check it
 
 ```bash
-docker compose -f deploy/vm/docker-compose.yml ps
+docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env ps
 curl -u "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" https://<hostname>/ping     # Ok.
 curl -o /dev/null -w '%{http_code}\n' https://<hostname>/ping               # 403 without auth
-docker compose -f deploy/vm/docker-compose.yml logs checker | tail
+docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env logs checker | tail
 ```
 
 `Settings → Probe locations` should show **Last seen** ticking within one check interval.
@@ -194,7 +198,7 @@ with no files is not an error, so Caddy starts cleanly managing only ClickHouse.
 Confirm the hostname is actually managed before looking anywhere else:
 
 ```bash
-docker compose -f deploy/vm/docker-compose.yml logs caddy | grep 'automatic TLS' | tail -1
+docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env logs caddy | grep 'automatic TLS' | tail -1
 ```
 
 That line lists every domain Caddy will get a certificate for. If the new hostname isn't in

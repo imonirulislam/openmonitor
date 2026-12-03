@@ -25,6 +25,8 @@ func main() {
 		RefreshEvery:   parseDurationEnv("CHECKER_REFRESH_INTERVAL", 30*time.Second),
 		DefaultTimeout: parseDurationEnv("CHECKER_DEFAULT_TIMEOUT_MS", 10*time.Second),
 		DatabaseURL:    os.Getenv("DATABASE_URL"),
+
+		AllowPrivateTargets: parseBoolEnv("CHECKER_ALLOW_PRIVATE_TARGETS", false),
 	}
 	if cfg.APIToken == "" {
 		log.Fatal("PROBE_TOKEN must be set")
@@ -33,6 +35,11 @@ func main() {
 	// The region is a property of the token, resolved server-side, so the
 	// checker no longer knows or asserts where it is running.
 	log.Printf("checker starting api=%s", cfg.APIBaseURL)
+	if cfg.AllowPrivateTargets {
+		log.Printf("private targets ALLOWED (CHECKER_ALLOW_PRIVATE_TARGETS=true): probes may reach loopback and private addresses; link-local and metadata stay blocked")
+	} else {
+		log.Printf("private targets blocked: probes to loopback, private and link-local addresses are refused")
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -54,6 +61,19 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func parseBoolEnv(key string, def bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Printf("invalid %s=%q, using default %t", key, v, def)
+		return def
+	}
+	return b
 }
 
 func parseDurationEnv(key string, def time.Duration) time.Duration {

@@ -11,6 +11,7 @@ import {
   Label,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { createHeartbeat } from "~/lib/actions/heartbeats";
 
 export default function NewHeartbeatPage() {
@@ -44,7 +45,7 @@ export default function NewHeartbeatPage() {
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="description">Description</Label>
-            <Textarea id="description" name="description" rows={2} />
+            <Textarea id="description" name="description" rows={2} maxLength={LIMITS.description} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">

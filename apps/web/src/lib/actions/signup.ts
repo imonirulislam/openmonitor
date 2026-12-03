@@ -1,27 +1,29 @@
 "use server";
 
 import { hashPassword } from "@openmonitor/auth/password";
-import { db, eq, isReservedSlug, schema } from "@openmonitor/db";
+import { and, db, eq, hitRateLimit, schema, sql } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { email, name, password } from "@openmonitor/validators";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { signIn } from "~/auth";
+import { logAudit } from "~/lib/audit";
+import { clientIp } from "~/lib/client-ip";
+import { isOperator } from "~/lib/operator";
 import { signupsEnabled } from "~/lib/signups";
+import { newWorkspaceSlug, unclaimedAccount } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
 const PATH = "/signup";
 
 const signupSchema = z.object({
-  email: z.string().email().max(200),
-  password: z.string().min(8).max(200), // same policy as acceptInvite
-  workspaceName: z.string().min(1).max(200),
-  slug: z
-    .string()
-    .min(2)
-    .max(80)
-    .regex(/^[a-z0-9-]+$/, "Use lowercase letters, numbers and dashes only")
-    .refine((slug) => !isReservedSlug(slug), "That address is reserved"),
+  email: email(),
+  password: password(),
+  workspaceName: name(),
+  slug: newWorkspaceSlug(),
 });
+
+class EmailTaken extends Error {}
 
 /**
  * Account + first workspace in one transaction, then sign in. `admin` here is
@@ -32,16 +34,29 @@ export async function signUp(formData: FormData) {
     redirect(withToastRedirect("/login", "Signups are closed on this instance", "error"));
   }
 
+  const ip = await clientIp();
+  const attempts = await hitRateLimit(`signup-attempt:${ip}`, 30, 60 * 60);
+  if (!attempts.allowed) {
+    redirect(withToastRedirect(PATH, "Too many attempts. Try again later.", "error"));
+  }
+
   const parsed = parseOrFlash(signupSchema, Object.fromEntries(formData), PATH);
-  const email = parsed.email.toLowerCase();
+  const email = parsed.email;
+
+  // Operator accounts come from the bootstrap script only. Nothing here proves
+  // the mailbox, so signing up as one would hand out the deployment.
+  if (isOperator(email)) {
+    redirect(withToastRedirect(PATH, "That email can't be used to sign up", "error"));
+  }
 
   // Readable messages for the common case; the unique indexes are the real guard.
-  const [takenEmail] = await db()
-    .select({ id: schema.users.id })
+  // A row an invite left behind is not an account yet, so it does not hold the email.
+  const [existing] = await db()
+    .select({ id: schema.users.id, unclaimed: sql<boolean>`${unclaimedAccount}` })
     .from(schema.users)
     .where(eq(schema.users.email, email))
     .limit(1);
-  if (takenEmail) {
+  if (existing && !existing.unclaimed) {
     redirect(withToastRedirect(PATH, "That email already has an account", "error"));
   }
 
@@ -61,15 +76,35 @@ export async function signUp(formData: FormData) {
     redirect(withToastRedirect(PATH, "That address is already taken", "error"));
   }
 
+  const signups = await hitRateLimit(`signup:${ip}`, 5, 60 * 60);
+  if (!signups.allowed) {
+    redirect(withToastRedirect(PATH, "Too many signups from here. Try again later.", "error"));
+  }
+
   const passwordHash = await hashPassword(parsed.password);
 
+  let created: { userId: string; workspaceId: string };
   try {
-    await db().transaction(async (tx) => {
-      const [user] = await tx
-        .insert(schema.users)
-        .values({ email, passwordHash, role: "admin", isActive: true })
-        .returning({ id: schema.users.id });
-      if (!user) throw new Error("failed to create user");
+    created = await db().transaction(async (tx) => {
+      const [user] = existing
+        ? await tx
+            .update(schema.users)
+            .set({ passwordHash, role: "admin", isActive: true, updatedAt: new Date() })
+            .where(and(eq(schema.users.id, existing.id), unclaimedAccount))
+            .returning({ id: schema.users.id })
+        : await tx
+            .insert(schema.users)
+            .values({ email, passwordHash, role: "admin", isActive: true })
+            .returning({ id: schema.users.id });
+      if (!user) throw new EmailTaken();
+
+      // Links minted for the placeholder row must not outlive it: whoever
+      // signed up owns the account now, and joins other workspaces from inside.
+      if (existing) {
+        await tx
+          .delete(schema.verificationTokens)
+          .where(sql`${schema.verificationTokens.identifier} LIKE ${`invite:%:${user.id}:%`}`);
+      }
 
       const [workspace] = await tx
         .insert(schema.workspaces)
@@ -88,24 +123,24 @@ export async function signUp(formData: FormData) {
         isPublic: true,
       });
 
-      // Not logAudit() — it takes the actor from the session, and there isn't one yet.
-      await tx.insert(schema.auditLogs).values({
-        workspaceId: workspace.id,
-        actorId: user.id,
-        actorEmail: email,
-        action: "workspace.created",
-        targetType: "user",
-        targetId: workspace.id,
-        targetLabel: parsed.workspaceName,
-        metadata: { slug: parsed.slug, viaSignup: true },
-      });
+      return { userId: user.id, workspaceId: workspace.id };
     });
   } catch (err) {
-    if (String(err).includes("23505") || /unique/i.test(String(err))) {
+    if (err instanceof EmailTaken || String(err).includes("23505") || /unique/i.test(String(err))) {
       redirect(withToastRedirect(PATH, "That email or address was just taken", "error"));
     }
     throw err;
   }
+
+  await logAudit({
+    workspaceId: created.workspaceId,
+    actor: { id: created.userId, email },
+    action: "workspace.created",
+    targetType: "user",
+    targetId: created.workspaceId,
+    targetLabel: parsed.workspaceName,
+    metadata: { slug: parsed.slug, viaSignup: true },
+  });
 
   // Throws a redirect, so it goes last.
   await signIn("credentials", { email, password: parsed.password, redirectTo: "/" });

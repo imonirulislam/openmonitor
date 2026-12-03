@@ -2,6 +2,7 @@
 
 import { and, db, eq, inArray, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { isUuid, name, slackWebhookUrl, uuid, uuidList } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -9,8 +10,8 @@ import { requireEditor } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
 const slackChannelSchema = z.object({
-  name: z.string().min(1).max(200),
-  webhookUrl: z.string().url().startsWith("https://hooks.slack.com/"),
+  name: name(),
+  webhookUrl: slackWebhookUrl(),
 });
 
 // See monitors.ts — an unchecked box submits nothing, so a Zod default can't
@@ -25,7 +26,11 @@ function readEnabled(formData: FormData): boolean {
  * refuse it rather than linking the subset.
  */
 async function resolveMonitorIds(formData: FormData, workspaceId: string): Promise<string[]> {
-  const ids = [...new Set(formData.getAll("monitorIds").map(String).filter(Boolean))];
+  const ids = parseOrFlash(
+    uuidList(),
+    formData.getAll("monitorIds").map(String).filter(Boolean),
+    "/channels",
+  );
   if (ids.length === 0) return [];
   const rows = await db()
     .select({ id: schema.monitors.id })
@@ -62,7 +67,7 @@ export async function createSlackChannel(formData: FormData) {
   redirect(withToastRedirect("/channels", `Added channel “${parsed.name}”`));
 }
 
-const updateChannelSchema = slackChannelSchema.extend({ id: z.string().uuid() });
+const updateChannelSchema = slackChannelSchema.extend({ id: uuid });
 
 export async function updateChannel(formData: FormData) {
   const ws = await requireEditor();
@@ -104,6 +109,7 @@ export async function updateChannel(formData: FormData) {
 
 export async function deleteChannel(id: string) {
   const ws = await requireEditor();
+  if (!isUuid(id)) throw new Error("forbidden");
   await db()
     .delete(schema.notificationChannels)
     .where(
@@ -118,6 +124,7 @@ export async function deleteChannel(id: string) {
 
 export async function linkMonitorToChannel(monitorId: string, channelId: string) {
   const ws = await requireEditor();
+  if (!isUuid(monitorId) || !isUuid(channelId)) throw new Error("forbidden");
   // Verify both belong to current workspace before linking, so a poisoned
   // request can't link cross-workspace.
   const [monitor] = await db()
@@ -143,15 +150,22 @@ export async function linkMonitorToChannel(monitorId: string, channelId: string)
 }
 
 export async function unlinkMonitorFromChannel(monitorId: string, channelId: string) {
-  await requireEditor();
-  // Workspace check is implicit here — both are scoped to current workspace
-  // by the monitors/channels FKs and the join row only exists if both did.
+  const ws = await requireEditor();
+  if (!isUuid(monitorId) || !isUuid(channelId)) throw new Error("forbidden");
+  // The join row carries no workspace, so scope the delete through the channel.
   await db()
     .delete(schema.monitorChannels)
     .where(
       and(
         eq(schema.monitorChannels.monitorId, monitorId),
         eq(schema.monitorChannels.channelId, channelId),
+        inArray(
+          schema.monitorChannels.channelId,
+          db()
+            .select({ id: schema.notificationChannels.id })
+            .from(schema.notificationChannels)
+            .where(eq(schema.notificationChannels.workspaceId, ws.workspaceId)),
+        ),
       ),
     );
   revalidatePath("/channels");

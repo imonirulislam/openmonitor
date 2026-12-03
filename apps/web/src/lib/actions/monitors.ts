@@ -13,8 +13,22 @@ import {
   schema,
 } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import {
+  dnsName,
+  hostPort,
+  isUuid,
+  LIMITS,
+  legacySlug,
+  name,
+  optionalText,
+  parseHostPort,
+  requestBody,
+  requestHeaders,
+  safeHttpUrl,
+  uuidList,
+} from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logAudit } from "~/lib/audit";
 import { monitorSlug } from "~/lib/resolve-entity";
@@ -30,12 +44,6 @@ function readEnabled(formData: FormData): boolean {
   return formData.get("enabled") === "true";
 }
 
-const slugSchema = z
-  .string()
-  .min(2)
-  .max(80)
-  .regex(/^[a-z0-9-]+$/, "lowercase letters, numbers, and dashes only");
-
 /**
  * Master config schema. Mirrors the form shape — the form posts a single
  * `payload` JSON field carrying all of these fields. Per-kind required-fields
@@ -44,30 +52,30 @@ const slugSchema = z
  */
 const configSchema = z
   .object({
-    slug: slugSchema,
-    name: z.string().min(1).max(200),
-    description: z.string().max(2000).optional().default(""),
+    slug: legacySlug({ min: 2 }),
+    name: name(),
+    description: optionalText(LIMITS.description),
     kind: z.enum(monitorKinds),
     active: z.boolean().default(true),
-    url: z.string().optional().default(""),
+    url: z.string().trim().max(LIMITS.url).optional().default(""),
     method: z.enum(["GET", "POST", "HEAD", "PUT", "DELETE", "PATCH"]).optional().default("GET"),
-    headers: z.array(z.object({ key: z.string(), value: z.string() })).default([]),
-    body: z.string().optional().default(""),
-    hostPort: z.string().optional().default(""),
-    dnsHost: z.string().optional().default(""),
+    headers: requestHeaders().default([]),
+    body: requestBody().optional().default(""),
+    hostPort: hostPort().optional().default(""),
+    dnsHost: z.string().trim().max(LIMITS.hostname).optional().default(""),
     followRedirects: z.boolean().default(true),
-    assertions: z.array(assertionSchema).default([]),
+    assertions: z.array(assertionSchema).max(LIMITS.assertionCount).default([]),
     // probe_locations this monitor is probed from. Not a monitor column —
     // persisted into probe_location_monitors by syncProbeLocations().
-    probeLocationIds: z.array(z.string().uuid()).default([]),
+    probeLocationIds: uuidList(LIMITS.probeLocationIds).default([]),
     regionPolicy: z.enum(REGION_POLICIES).default("any"),
   })
   .superRefine((v, ctx) => {
     if (v.kind === "http") {
-      if (!v.url || !/^https?:\/\//i.test(v.url)) {
+      if (safeHttpUrl(v.url) === null) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "URL must start with http:// or https://",
+          message: "Enter a full http:// or https:// URL without credentials",
           path: ["url"],
         });
       }
@@ -92,6 +100,12 @@ const configSchema = z
           message: "URI is required",
           path: ["dnsHost"],
         });
+      } else if (!dnsName().safeParse(v.dnsHost).success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Enter a DNS name such as example.com",
+          path: ["dnsHost"],
+        });
       }
     }
   });
@@ -104,32 +118,6 @@ const responseTimeSchema = z.object({
 });
 
 /**
- * Parse a "host:port" / "[ipv6]:port" string into its parts. Returns null on
- * malformed input. Accepts:
- *   example.com:443
- *   192.168.1.1:443
- *   [2001:db8::1]:443
- */
-function parseHostPort(input: string): { host: string; port: number } | null {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  // [ipv6]:port
-  const v6 = trimmed.match(/^\[([^\]]+)\]:(\d{1,5})$/);
-  if (v6) {
-    const port = Number.parseInt(v6[2]!, 10);
-    if (port >= 1 && port <= 65535) return { host: v6[1]!, port };
-    return null;
-  }
-  // host:port
-  const idx = trimmed.lastIndexOf(":");
-  if (idx <= 0) return null;
-  const host = trimmed.slice(0, idx);
-  const port = Number.parseInt(trimmed.slice(idx + 1), 10);
-  if (!host || !Number.isFinite(port) || port < 1 || port > 65535) return null;
-  return { host, port };
-}
-
-/**
  * Map the form payload to the actual DB columns. Empty/per-kind-disallowed
  * fields are nulled so we don't carry stale TCP host on an HTTP monitor.
  */
@@ -137,7 +125,7 @@ function configToColumns(parsed: z.infer<typeof configSchema>) {
   const base = {
     slug: parsed.slug,
     name: parsed.name,
-    description: parsed.description?.trim() ? parsed.description : null,
+    description: parsed.description,
     kind: parsed.kind,
     headers: parsed.headers,
     assertions: parsed.assertions,
@@ -148,7 +136,7 @@ function configToColumns(parsed: z.infer<typeof configSchema>) {
   if (parsed.kind === "http") {
     return {
       ...base,
-      url: parsed.url,
+      url: safeHttpUrl(parsed.url),
       method: parsed.method ?? "GET",
       body: parsed.body?.trim() ? parsed.body : null,
       host: null,
@@ -206,7 +194,9 @@ function parseConfigPayload(formData: FormData, destination: string) {
 /**
  * Replaces a monitor's probe-location assignments. Accepts shared locations
  * (workspace_id IS NULL) plus this workspace's own private ones, so a poisoned
- * payload can't attach another tenant's private location.
+ * payload can't attach another tenant's private location. Checks the monitor
+ * itself too: the join table carries no workspace, so the delete below would
+ * otherwise clear any monitor's assignments.
  */
 async function syncProbeLocations(
   tx: Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0],
@@ -214,6 +204,13 @@ async function syncProbeLocations(
   workspaceId: string,
   requestedIds: string[],
 ) {
+  const [owned] = await tx
+    .select({ id: schema.monitors.id })
+    .from(schema.monitors)
+    .where(monitorScope(monitorId, workspaceId))
+    .limit(1);
+  if (!owned) throw new Error("monitor not found");
+
   const selectable = await tx
     .select({ id: schema.probeLocations.id })
     .from(schema.probeLocations)
@@ -254,6 +251,8 @@ export async function createMonitor(formData: FormData) {
     return row;
   });
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "monitor.created",
     targetType: "monitor",
     targetId: created?.id,
@@ -275,20 +274,24 @@ export async function createMonitor(formData: FormData) {
  */
 export async function updateMonitorConfig(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await monitorSlug(id);
+  const addr = await monitorSlug(id, ws.workspaceId);
   const parsed = parseConfigPayload(formData, `/monitors/${addr}/edit`);
   const cols = configToColumns(parsed);
   await db().transaction(async (tx) => {
-    await tx
+    const [updated] = await tx
       .update(schema.monitors)
       .set({
         ...cols,
         updatedAt: new Date(),
       })
-      .where(monitorScope(id, ws.workspaceId));
+      .where(monitorScope(id, ws.workspaceId))
+      .returning({ id: schema.monitors.id });
+    if (!updated) notFound();
     await syncProbeLocations(tx, id, ws.workspaceId, parsed.probeLocationIds);
   });
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "monitor.updated.config",
     targetType: "monitor",
     targetId: id,
@@ -296,12 +299,12 @@ export async function updateMonitorConfig(id: string, formData: FormData) {
     metadata: { kind: parsed.kind, assertions: parsed.assertions.length },
   });
   revalidatePath(`/monitors/${addr}`);
-  redirect(withToastRedirect(`/monitors/${addr}/edit`, "Configuration saved"));
+  redirect(withToastRedirect(`/monitors/${parsed.slug}/edit`, "Configuration saved"));
 }
 
 export async function updateMonitorResponseTime(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await monitorSlug(id);
+  const addr = await monitorSlug(id, ws.workspaceId);
   const raw = formData.get("payload");
   let json: unknown = {};
   if (typeof raw === "string") {
@@ -312,19 +315,23 @@ export async function updateMonitorResponseTime(id: string, formData: FormData) 
     }
   }
   const parsed = parseOrFlash(responseTimeSchema, json, `/monitors/${addr}/edit`);
-  await db()
+  const [updated] = await db()
     .update(schema.monitors)
     .set({
       degradedAfterMs: parsed.degradedAfterMs ?? null,
       timeoutMs: parsed.timeoutMs,
       updatedAt: new Date(),
     })
-    .where(monitorScope(id, ws.workspaceId));
+    .where(monitorScope(id, ws.workspaceId))
+    .returning({ name: schema.monitors.name });
+  if (!updated) notFound();
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "monitor.updated.response_time",
     targetType: "monitor",
     targetId: id,
-    targetLabel: null,
+    targetLabel: updated.name,
     metadata: { degradedAfterMs: parsed.degradedAfterMs ?? null, timeoutMs: parsed.timeoutMs },
   });
   revalidatePath(`/monitors/${addr}`);
@@ -333,17 +340,19 @@ export async function updateMonitorResponseTime(id: string, formData: FormData) 
 
 export async function deleteMonitor(id: string) {
   const ws = await requireEditor();
-  const [existing] = await db()
-    .select({ name: schema.monitors.name })
-    .from(schema.monitors)
+  if (!isUuid(id)) notFound();
+  const [deleted] = await db()
+    .delete(schema.monitors)
     .where(monitorScope(id, ws.workspaceId))
-    .limit(1);
-  await db().delete(schema.monitors).where(monitorScope(id, ws.workspaceId));
+    .returning({ name: schema.monitors.name });
+  if (!deleted) notFound();
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "monitor.deleted",
     targetType: "monitor",
     targetId: id,
-    targetLabel: existing?.name ?? null,
+    targetLabel: deleted.name,
   });
   revalidatePath("/monitors");
   redirect(withToastRedirect("/monitors", "Monitor deleted", "info"));
@@ -355,15 +364,20 @@ export async function deleteMonitor(id: string) {
  */
 export async function toggleMonitorEnabled(id: string, next: boolean) {
   const ws = await requireEditor();
-  await db()
+  if (!isUuid(id) || typeof next !== "boolean") notFound();
+  const [updated] = await db()
     .update(schema.monitors)
     .set({ enabled: next, updatedAt: new Date() })
-    .where(monitorScope(id, ws.workspaceId));
+    .where(monitorScope(id, ws.workspaceId))
+    .returning({ name: schema.monitors.name });
+  if (!updated) notFound();
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: next ? "monitor.enabled" : "monitor.disabled",
     targetType: "monitor",
     targetId: id,
-    targetLabel: null,
+    targetLabel: updated.name,
   });
   revalidatePath("/monitors");
   redirect(
@@ -395,16 +409,20 @@ const scheduleSchema = z.object({
  */
 export async function updateMonitorChannels(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await monitorSlug(id);
+  const addr = await monitorSlug(id, ws.workspaceId);
 
   const [monitor] = await db()
     .select({ id: schema.monitors.id, name: schema.monitors.name })
     .from(schema.monitors)
     .where(monitorScope(id, ws.workspaceId))
     .limit(1);
-  if (!monitor) throw new Error("monitor not found");
+  if (!monitor) notFound();
 
-  const requested = [...new Set(formData.getAll("channelIds").map(String).filter(Boolean))];
+  const requested = parseOrFlash(
+    uuidList(LIMITS.channelIds),
+    formData.getAll("channelIds").map(String).filter(Boolean),
+    `/monitors/${addr}/edit`,
+  );
   const channels =
     requested.length > 0
       ? await db()
@@ -420,7 +438,7 @@ export async function updateMonitorChannels(id: string, formData: FormData) {
   if (channels.length !== requested.length) throw new Error("forbidden");
 
   await db().transaction(async (tx) => {
-    await tx.delete(schema.monitorChannels).where(eq(schema.monitorChannels.monitorId, id));
+    await tx.delete(schema.monitorChannels).where(eq(schema.monitorChannels.monitorId, monitor.id));
     if (channels.length > 0) {
       await tx
         .insert(schema.monitorChannels)
@@ -429,6 +447,8 @@ export async function updateMonitorChannels(id: string, formData: FormData) {
   });
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "monitor.updated.channels",
     targetType: "monitor",
     targetId: id,
@@ -441,7 +461,7 @@ export async function updateMonitorChannels(id: string, formData: FormData) {
 
 export async function updateMonitorSchedule(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await monitorSlug(id);
+  const addr = await monitorSlug(id, ws.workspaceId);
   const parsed = parseOrFlash(
     scheduleSchema,
     Object.fromEntries(formData),
@@ -452,7 +472,7 @@ export async function updateMonitorSchedule(id: string, formData: FormData) {
     parsed.autoIncidentThreshold == null || parsed.autoIncidentThreshold === 0
       ? null
       : parsed.autoIncidentThreshold;
-  await db()
+  const [m] = await db()
     .update(schema.monitors)
     .set({
       intervalSeconds: parsed.intervalSeconds,
@@ -462,17 +482,16 @@ export async function updateMonitorSchedule(id: string, formData: FormData) {
       enabled,
       updatedAt: new Date(),
     })
-    .where(monitorScope(id, ws.workspaceId));
-  const [m] = await db()
-    .select({ name: schema.monitors.name })
-    .from(schema.monitors)
     .where(monitorScope(id, ws.workspaceId))
-    .limit(1);
+    .returning({ name: schema.monitors.name });
+  if (!m) notFound();
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "monitor.updated.schedule",
     targetType: "monitor",
     targetId: id,
-    targetLabel: m?.name ?? null,
+    targetLabel: m.name,
     metadata: {
       intervalSeconds: parsed.intervalSeconds,
       retryCount: parsed.retryCount,

@@ -30,7 +30,7 @@ jobs:
       # even when it finds things. See CONTRIBUTING.md.
 
   checker:
-    name: go build · vet
+    name: go build · vet · test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,4 +41,6 @@ jobs:
       - run: go build ./...
         working-directory: apps/checker
       - run: go vet ./...
+        working-directory: apps/checker
+      - run: go test ./...
         working-directory: apps/checker

@@ -1,18 +1,47 @@
-import { edgeAuthConfig } from "@openmonitor/auth/edge";
+import { edgeAuthConfig, isPublicPath } from "@openmonitor/auth/edge";
+import { type NextMiddleware, NextResponse } from "next/server";
 import NextAuth, { type NextAuthResult } from "next-auth";
+import { buildCsp, isHttpsRequest, newNonce } from "~/lib/csp";
 
 // Middleware runs in the Edge runtime. We instantiate NextAuth here with the
 // Edge-safe config (no providers, no adapter) so we don't pull in argon2 or
-// postgres. This middleware only redirects unauthenticated users via the
-// `authorized` callback.
+// postgres.
 //
 // Annotated for the same reason as src/auth.ts — TS2742 under the hoisted
 // node_modules layout.
 const nextAuth = NextAuth(edgeAuthConfig);
 const auth: NextAuthResult["auth"] = nextAuth.auth;
 
-export default auth;
+const middleware = auth((req) => {
+  const nonce = newNonce();
+  // req.nextUrl already carries AUTH_URL's scheme when that is set.
+  const csp = buildCsp({
+    nonce,
+    https: isHttpsRequest(req.nextUrl.protocol, req.headers.get("x-forwarded-proto")),
+  });
 
+  // next-auth discards the `authorized` result once a wrapper is passed, so the gate lives here.
+  if (!req.auth?.user && !isPublicPath(req.nextUrl.pathname)) {
+    const login = new URL("/login", req.nextUrl.origin);
+    login.searchParams.set("callbackUrl", req.nextUrl.href);
+    const redirect = NextResponse.redirect(login);
+    redirect.headers.set("content-security-policy", csp);
+    return redirect;
+  }
+
+  // Next reads the nonce for its own scripts from the request's CSP header.
+  const headers = new Headers(req.headers);
+  headers.set("x-nonce", nonce);
+  headers.set("content-security-policy", csp);
+
+  const res = NextResponse.next({ request: { headers } });
+  res.headers.set("content-security-policy", csp);
+  return res;
+}) as NextMiddleware;
+
+export default middleware;
+
+// This matcher is the auth gate: no prefetch exclusions, a client can send those headers.
 export const config = {
-  matcher: ["/((?!api/auth|_next/static|_next/image|favicon.ico|icon.svg).*)"],
+  matcher: ["/((?!api/auth/|_next/static/|_next/image$|favicon\\.ico$|icon\\.svg$).*)"],
 };

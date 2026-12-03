@@ -36,6 +36,10 @@ For day-to-day development you probably want hot reload instead:
 ```bash
 bun install
 cp .env.example .env
+# .env.example ships no secrets; web and api refuse to start without them
+for k in AUTH_SECRET PROBE_API_KEY PAGE_UNLOCK_SECRET CRON_SECRET; do
+  echo "$k=\"$(openssl rand -hex 32)\"" >> .env
+done
 docker compose up -d postgres
 bun run db:migrate
 bun run db:seed
@@ -43,7 +47,10 @@ bun run dev
 ```
 
 `apps/checker` is a Go binary and does **not** start with `bun run dev`. Run it separately
-with `go run .` from `apps/checker`.
+with `go run .` from `apps/checker`. It blocks private and loopback targets by default, so
+set `CHECKER_ALLOW_PRIVATE_TARGETS=true` to probe `localhost`.
+
+Every port the compose stack publishes is bound to `127.0.0.1`.
 
 ## Repository layout
 

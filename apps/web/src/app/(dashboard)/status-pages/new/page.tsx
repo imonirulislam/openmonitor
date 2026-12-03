@@ -13,6 +13,7 @@ import {
   Separator,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { createStatusPage } from "~/lib/actions/status-pages";
 
 export default function NewStatusPagePage() {
@@ -37,7 +38,13 @@ export default function NewStatusPagePage() {
         <FormCardContent>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="name">Name</Label>
-            <Input id="name" name="name" required placeholder="Public Status" />
+            <Input
+              id="name"
+              name="name"
+              required
+              maxLength={LIMITS.name}
+              placeholder="Public Status"
+            />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="slug">Slug</Label>
@@ -45,11 +52,11 @@ export default function NewStatusPagePage() {
               id="slug"
               name="slug"
               required
-              pattern="[a-z0-9-]+"
+              pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
               minLength={2}
-              maxLength={80}
+              maxLength={LIMITS.dnsLabel}
               placeholder="public"
-              title="Lowercase letters, numbers, and dashes only"
+              title="Lowercase letters, numbers, and dashes; no dash at either end"
             />
             <p className="font-mono text-[10px] text-muted-foreground">lowercase, dashes only</p>
           </div>
@@ -59,7 +66,7 @@ export default function NewStatusPagePage() {
               id="description"
               name="description"
               rows={2}
-              maxLength={2000}
+              maxLength={LIMITS.description}
               placeholder="What this status page covers."
             />
           </div>
@@ -69,7 +76,7 @@ export default function NewStatusPagePage() {
               id="customDomain"
               name="customDomain"
               placeholder="status.example.com"
-              maxLength={255}
+              maxLength={LIMITS.hostname}
             />
             <p className="text-[10px] text-muted-foreground">
               CNAME this hostname to the status-page deployment to serve it directly.

@@ -1,7 +1,8 @@
 "use server";
 
-import { and, db, eq, isReservedSlug, schema } from "@openmonitor/db";
+import { and, db, eq, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { isUuid, legacySlug, name } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -9,36 +10,23 @@ import { z } from "zod";
 import { auth } from "~/auth";
 import { logAudit } from "~/lib/audit";
 import {
-  getCurrentWorkspace,
+  newWorkspaceSlug,
+  requireAdmin,
   WORKSPACE_COOKIE_MAX_AGE,
   WORKSPACE_COOKIE_NAME,
 } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
-const slugSchema = z
-  .string()
-  .min(2)
-  .max(80)
-  .regex(/^[a-z0-9-]+$/, "Slug must be lowercase letters, numbers, and dashes only")
-  // A workspace slug becomes a hostname under STATUS_PAGE_ROOT_DOMAIN, and a
-  // page slug becomes a path segment. Both can collide with something we own.
-  .refine((slug) => !isReservedSlug(slug), "That slug is reserved");
-
 const renameSchema = z.object({
-  name: z.string().min(1).max(200),
-  slug: slugSchema,
+  name: name(),
+  // Checked against newWorkspaceSlug() in the action, and only when it changed.
+  slug: legacySlug({ min: 2 }),
 });
 
 const createSchema = z.object({
-  name: z.string().min(1).max(200),
-  slug: slugSchema,
+  name: name(),
+  slug: newWorkspaceSlug(),
 });
-
-async function requireAdmin() {
-  const ws = await getCurrentWorkspace();
-  if (ws.role !== "admin") throw new Error("forbidden: admin role required");
-  return ws;
-}
 
 /**
  * Set the cookie that overrides which workspace the user is currently acting
@@ -48,6 +36,7 @@ async function requireAdmin() {
 export async function switchWorkspace(workspaceId: string): Promise<void> {
   const session = await auth();
   if (!session?.user?.id) throw new Error("unauthorized");
+  if (!isUuid(workspaceId)) throw new Error("forbidden: not a member of that workspace");
 
   const [m] = await db()
     .select({ workspaceId: schema.workspaceMembers.workspaceId })
@@ -97,6 +86,8 @@ export async function createWorkspace(formData: FormData) {
   });
 
   await logAudit({
+    workspaceId,
+    actor: { id: session.user.id, email: session.user.email },
     action: "workspace.created",
     targetType: "user", // bit of a stretch — workspace targetType isn't enumerated
     targetId: workspaceId,
@@ -121,12 +112,24 @@ export async function renameWorkspace(formData: FormData) {
   const ws = await requireAdmin();
   const parsed = parseOrFlash(renameSchema, Object.fromEntries(formData), "/settings/workspace");
 
+  const [current] = await db()
+    .select({ slug: schema.workspaces.slug })
+    .from(schema.workspaces)
+    .where(eq(schema.workspaces.id, ws.workspaceId))
+    .limit(1);
+  if (!current) throw new Error("workspace not found");
+  if (parsed.slug !== current.slug) {
+    parseOrFlash(newWorkspaceSlug(), parsed.slug, "/settings/workspace");
+  }
+
   await db()
     .update(schema.workspaces)
     .set({ name: parsed.name, slug: parsed.slug, updatedAt: new Date() })
     .where(eq(schema.workspaces.id, ws.workspaceId));
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "workspace.updated",
     targetType: "user",
     targetId: ws.workspaceId,
@@ -143,30 +146,16 @@ export async function deleteWorkspace(): Promise<void> {
 
   // Refuse to delete the very last workspace someone is in. They'd lose access
   // to everything; we'd rather make them create another one first.
-  const session = await auth();
-  if (!session?.user?.id) throw new Error("unauthorized");
   const memberships = await db()
     .select({ id: schema.workspaceMembers.workspaceId })
     .from(schema.workspaceMembers)
-    .where(eq(schema.workspaceMembers.userId, session.user.id));
+    .where(eq(schema.workspaceMembers.userId, ws.userId));
   if (memberships.length <= 1) {
     throw new Error("cannot delete your only workspace");
   }
 
-  const [target] = await db()
-    .select({ name: schema.workspaces.name })
-    .from(schema.workspaces)
-    .where(eq(schema.workspaces.id, ws.workspaceId))
-    .limit(1);
-
+  // No audit row: audit_logs cascade with the workspace they belong to.
   await db().delete(schema.workspaces).where(eq(schema.workspaces.id, ws.workspaceId));
-
-  await logAudit({
-    action: "workspace.deleted",
-    targetType: "user",
-    targetId: ws.workspaceId,
-    targetLabel: target?.name ?? null,
-  });
 
   // Clear the override cookie so the user falls back to one of their others.
   const cookieStore = await cookies();

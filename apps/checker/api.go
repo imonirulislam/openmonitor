@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 )
@@ -53,6 +54,12 @@ type ProbeResult struct {
 	CheckedAt         string  `json:"checkedAt"`
 }
 
+// Backstop only: a truncated list is a failed refresh for every tenant, so the
+// per-field caps at save time are what keep the list small.
+const maxMonitorListBytes = 64 << 20
+
+const maxErrorBodyBytes = 4 << 10
+
 type APIClient struct {
 	baseURL  string
 	apiToken string
@@ -83,14 +90,20 @@ func (c *APIClient) ListMonitors(ctx context.Context) ([]Monitor, error) {
 	defer res.Body.Close()
 
 	if res.StatusCode != 200 {
-		body, _ := io.ReadAll(res.Body)
+		body, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBodyBytes))
 		return nil, fmt.Errorf("list monitors: %d %s", res.StatusCode, body)
 	}
 
 	var payload struct {
 		Monitors []Monitor `json:"monitors"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+	limited := &io.LimitedReader{R: res.Body, N: maxMonitorListBytes + 1}
+	err = json.NewDecoder(limited).Decode(&payload)
+	if limited.N <= 0 {
+		log.Printf("MONITOR LIST EXCEEDS %d BYTES: refusing to load it, the checker keeps its previous list until this is fixed", maxMonitorListBytes)
+		return nil, fmt.Errorf("list monitors: response larger than %d bytes", maxMonitorListBytes)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return payload.Monitors, nil
@@ -117,7 +130,7 @@ func (c *APIClient) PostResult(ctx context.Context, r ProbeResult) error {
 	defer res.Body.Close()
 
 	if res.StatusCode >= 300 {
-		body, _ := io.ReadAll(res.Body)
+		body, _ := io.ReadAll(io.LimitReader(res.Body, maxErrorBodyBytes))
 		return fmt.Errorf("post result: %d %s", res.StatusCode, body)
 	}
 	return nil

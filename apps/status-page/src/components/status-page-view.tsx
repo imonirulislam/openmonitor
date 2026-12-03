@@ -22,6 +22,7 @@ import {
   StatusTitle,
   type StatusVariant,
 } from "@openmonitor/ui";
+import { escapeStyleText, isCssColor } from "@openmonitor/validators";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { MonitorRow } from "~/components/monitor-row";
@@ -45,7 +46,7 @@ export async function StatusPageView({
   host?: string;
 }) {
   const cookieStore = await cookies();
-  const unlock = cookieStore.get(unlockCookieName({ workspace, page, host }))?.value;
+  const unlock = cookieStore.get(await unlockCookieName({ workspace, page, host }))?.value;
 
   let summary;
   try {
@@ -232,11 +233,6 @@ export async function StatusPageView({
   );
 }
 
-/**
- * Renders the page logo + name. When `homepageUrl` is set, the whole block is
- * wrapped in an external link.
- */
-
 const GROUP_STATUS_LABEL: Record<ComponentStatus, string> = {
   up: "Operational",
   degraded: "Degraded",
@@ -285,21 +281,21 @@ function ComponentGroup({
 }
 
 /**
- * Inline <style> with branding overrides. CSS is admin-set, not user input,
- * so we don't sanitize.
+ * Inline <style> with branding overrides. Both values are tenant input and
+ * rows written before validation are served as stored, so the colour is
+ * re-checked and the text escaped here rather than trusted.
  */
 function BrandingHead({
   branding,
 }: {
   branding: { primaryColor: string | null; customCss: string | null };
 }) {
-  const primaryRule = branding.primaryColor
+  const primaryRule = isCssColor(branding.primaryColor)
     ? `:root { --color-primary: ${branding.primaryColor}; --color-accent: ${branding.primaryColor}; }`
     : "";
   const css = [primaryRule, branding.customCss ?? ""].filter(Boolean).join("\n");
   if (!css) return null;
-  // biome-ignore lint/security/noDangerouslySetInnerHtml: trusted admin input
-  return <style dangerouslySetInnerHTML={{ __html: css }} />;
+  return <style suppressHydrationWarning>{escapeStyleText(css)}</style>;
 }
 
 function computeOverall(statuses: ComponentStatus[]): ComponentStatus {

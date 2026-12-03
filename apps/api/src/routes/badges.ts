@@ -1,7 +1,8 @@
 import { uptimeSince } from "@openmonitor/clickhouse";
 import { and, db, eq, schema } from "@openmonitor/db";
 import { type Context, Hono } from "hono";
-import { resolveStatusPage } from "../lib/resolve-page";
+import { publicQuery, requestedPage, safeHost, slugParam } from "../lib/public-query";
+import { pageAccess, resolveStatusPage } from "../lib/resolve-page";
 
 export const badgeRoutes = new Hono();
 
@@ -15,19 +16,23 @@ export const badgeRoutes = new Hono();
  *
  * Resolution mirrors the rest of the public API: ?host wins (custom_domain),
  * then ?workspace=&page= explicit pair, then unambiguous slug-only fallback.
+ *
+ * A password-protected page gets a neutral "private" badge whoever asks: a
+ * badge is an image URL pasted into public places, so it carries no data.
  */
-badgeRoutes.get("/v1/monitors/:slug/badge.svg", async (c) => {
-  const slug = c.req.param("slug");
-  const style = c.req.query("style") === "status" ? "status" : "uptime";
-  const workspaceSlug = c.req.query("workspace");
-  const pageSlug = c.req.query("page") ?? "default";
-  const host = c.req.query("host") ?? c.req.header("host");
+badgeRoutes.get("/v1/monitors/:slug/badge.svg", publicQuery, async (c) => {
+  const parsedSlug = slugParam.safeParse(c.req.param("slug"));
+  if (!parsedSlug.success) return svg(c, badgeSvg("monitor", "not found", "neutral"));
+  const slug = parsedSlug.data;
+  const q = c.req.valid("query");
+  const style = q.style === "status" ? "status" : "uptime";
+  const host = q.host ?? safeHost(c.req.header("host"));
   const conn = db();
 
-  const page = await resolveStatusPage(conn, workspaceSlug, pageSlug, host);
-  if (!page || !page.isPublic) {
-    return svg(c, badgeSvg("monitor", "not found", "neutral"));
-  }
+  const page = await resolveStatusPage(conn, q.workspace, requestedPage(q), host);
+  const access = pageAccess(c, page);
+  if (!page || access === "missing") return svg(c, badgeSvg("monitor", "not found", "neutral"));
+  if (access !== "open") return privateSvg(c, badgeSvg("monitor", "private", "neutral"));
 
   const [monitor] = await conn
     .select({
@@ -64,16 +69,17 @@ badgeRoutes.get("/v1/monitors/:slug/badge.svg", async (c) => {
 });
 
 /** Aggregate page badge — shows worst monitor status across the page. */
-badgeRoutes.get("/v1/status-pages/:pageSlug/badge.svg", async (c) => {
-  const pageSlug = c.req.param("pageSlug");
-  const workspaceSlug = c.req.query("workspace");
-  const host = c.req.query("host") ?? c.req.header("host");
+badgeRoutes.get("/v1/status-pages/:pageSlug/badge.svg", publicQuery, async (c) => {
+  const pageSlug = slugParam.safeParse(c.req.param("pageSlug"));
+  if (!pageSlug.success) return svg(c, badgeSvg("status", "not found", "neutral"));
+  const q = c.req.valid("query");
+  const host = q.host ?? safeHost(c.req.header("host"));
   const conn = db();
 
-  const page = await resolveStatusPage(conn, workspaceSlug, pageSlug, host);
-  if (!page || !page.isPublic) {
-    return svg(c, badgeSvg("status", "not found", "neutral"));
-  }
+  const page = await resolveStatusPage(conn, q.workspace, pageSlug.data, host);
+  const access = pageAccess(c, page);
+  if (!page || access === "missing") return svg(c, badgeSvg("status", "not found", "neutral"));
+  if (access !== "open") return privateSvg(c, badgeSvg("status", "private", "neutral"));
 
   const monitors = await conn
     .select({ status: schema.monitors.currentStatus })
@@ -124,7 +130,18 @@ function computeOverall(statuses: string[]): string {
  * badge looks balanced across short/long values without pulling in a font
  * metrics library.
  */
-function badgeSvg(label: string, value: string, tone: Tone): string {
+const MAX_LABEL_CHARS = 40;
+
+function clipLabel(s: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes
+  const chars = Array.from(s.replace(/[\u0000-\u001F\u007F]/g, " ")); // oxlint-disable-line no-control-regex
+  return chars.length > MAX_LABEL_CHARS
+    ? `${chars.slice(0, MAX_LABEL_CHARS - 1).join("")}…`
+    : chars.join("");
+}
+
+function badgeSvg(rawLabel: string, value: string, tone: Tone): string {
+  const label = clipLabel(rawLabel);
   const labelW = Math.ceil(label.length * 6.5) + 14;
   const valueW = Math.ceil(value.length * 6.5) + 14;
   const totalW = labelW + valueW;
@@ -156,5 +173,11 @@ function svg(c: Context, body: string) {
   // Public-cacheable for 60s. Badges don't need to be live-accurate; trading
   // freshness for protecting the DB if a popular README hits us hard.
   c.header("cache-control", "public, max-age=60, s-maxage=60");
+  return c.body(body);
+}
+
+function privateSvg(c: Context, body: string) {
+  c.header("content-type", "image/svg+xml; charset=utf-8");
+  c.header("cache-control", "private, no-store");
   return c.body(body);
 }

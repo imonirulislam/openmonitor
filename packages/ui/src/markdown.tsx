@@ -7,7 +7,7 @@ import { cn } from "./cn";
  * elements, styled to match the rest of the UI.
  *
  * Supports GitHub-flavored markdown: tables, task lists, strikethrough,
- * autolinks. No raw HTML — safe to render untrusted strings (admins should
+ * autolinks. No images and no raw HTML — safe to render untrusted strings (admins should
  * still be careful, but XSS isn't possible through ReactMarkdown's default
  * pipeline).
  *
@@ -27,10 +27,12 @@ export function MarkdownView({ children, className }: { children: string; classN
             <a
               className="text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer nofollow ugc"
               {...props}
             />
           ),
+          // Remote images would let an author track every visitor; keep the alt text only.
+          img: ({ alt }) => (alt ? <span>{alt}</span> : null),
           ul: ({ node: _node, ...props }) => <ul className="mb-2 list-disc pl-5" {...props} />,
           ol: ({ node: _node, ...props }) => <ol className="mb-2 list-decimal pl-5" {...props} />,
           li: ({ node: _node, ...props }) => <li className="mb-0.5" {...props} />,

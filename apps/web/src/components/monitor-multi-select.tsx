@@ -1,6 +1,7 @@
 "use client";
 
 import { Button, Input } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { Loader2Icon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -153,6 +154,7 @@ export function MonitorMultiSelect({
           placeholder="Search monitors…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          maxLength={LIMITS.searchQuery}
           className="pl-8"
         />
         {state.loading && state.initialized ? (

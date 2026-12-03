@@ -16,8 +16,8 @@ services:
     image: clickhouse/clickhouse-server:24-alpine
     restart: unless-stopped
     environment:
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
@@ -62,7 +62,7 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     environment:
-      CLICKHOUSE_HOSTNAME: ${CLICKHOUSE_HOSTNAME}
+      CLICKHOUSE_HOSTNAME: ${CLICKHOUSE_HOSTNAME:?set CLICKHOUSE_HOSTNAME}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./conf.d:/etc/caddy/conf.d:ro
@@ -81,10 +81,10 @@ services:
       dockerfile: deploy/docker/api.Dockerfile
     restart: "no"
     environment:
-      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
       CLICKHOUSE_URL: http://clickhouse:8123
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
       RETENTION_RUN_DAYS: ${RETENTION_RUN_DAYS:-180}
     depends_on:
       clickhouse: { condition: service_healthy }
@@ -102,7 +102,7 @@ services:
       dockerfile: deploy/docker/notifier.Dockerfile
     restart: unless-stopped
     environment:
-      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
       # No NEON_WS_PROXY: Neon terminates the WebSocket itself. The proxy is a
       # local-development shim for plain Postgres.
       NODE_ENV: production
@@ -125,10 +125,21 @@ services:
     environment:
       # The public API on Vercel. No DATABASE_URL — probes reach the database
       # only through it, so this box holds no Postgres credentials for them.
-      API_URL: ${API_URL}
-      PROBE_TOKEN: ${PROBE_TOKEN}
+      API_URL: ${API_URL:?set API_URL}
+      # Not required at interpolation time: the token can only be minted once
+      # the first admin exists. The checker exits and restarts until it is set.
+      PROBE_TOKEN: ${PROBE_TOKEN:-}
       CHECKER_DEFAULT_TIMEOUT_MS: "10000"
+      # Shared fleet: probes to loopback, private and link-local addresses are
+      # refused. Do not turn this on here.
+      CHECKER_ALLOW_PRIVATE_TARGETS: "false"
+    # Its own bridge, so tenant-chosen probe targets have no route to
+    # clickhouse, ch-ui or the notifier. It only needs the internet.
+    networks: [probe-egress]
     mem_limit: 256m
+
+networks:
+  probe-egress:
 
 volumes:
   clickhouse-data:

@@ -18,6 +18,9 @@ FROM deps AS build
 COPY packages/tsconfig ./packages/tsconfig
 COPY packages/ui ./packages/ui
 COPY apps/marketing ./apps/marketing
+# next.config headers() are baked in at build time; a runtime value does nothing.
+ARG HSTS_INCLUDE_SUBDOMAINS=""
+ENV HSTS_INCLUDE_SUBDOMAINS=$HSTS_INCLUDE_SUBDOMAINS
 RUN bun run --filter @openmonitor/marketing build
 
 FROM node:22-alpine AS runner

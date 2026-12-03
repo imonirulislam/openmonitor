@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,6 +30,17 @@ const (
 	cmpNotCont  = "not_contains"
 	cmpEmpty    = "empty"
 	cmpNotEmpty = "not_empty"
+)
+
+// Caps from packages/db/src/assertions.ts (20 assertions, key 128, path 256,
+// target 1024). Zod counts UTF-16 units, so the byte limits here are the
+// largest encoding of those: 3 bytes a unit, 6 for a JSON \u escape.
+const (
+	maxAssertions           = 20
+	maxAssertionKeyBytes    = 128 * 3
+	maxAssertionPathBytes   = 256 * 3
+	maxAssertionTargetBytes = 1024*6 + 2
+	maxEchoedValue          = 200
 )
 
 // rawAssertion is the loose shape of every assertion row in the JSONB array.
@@ -125,6 +137,16 @@ func decodeAssertions(raw json.RawMessage) ([]rawAssertion, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("decode assertions: %w", err)
 	}
+	// Truncated, not failed: a row saved before the cap would otherwise go down the moment this deploys.
+	if len(out) > maxAssertions {
+		log.Printf("assertions: %d stored, evaluating the first %d", len(out), maxAssertions)
+		out = out[:maxAssertions]
+	}
+	for _, a := range out {
+		if len(a.Key) > maxAssertionKeyBytes || len(a.Path) > maxAssertionPathBytes || len(a.Target) > maxAssertionTargetBytes {
+			return nil, fmt.Errorf("%s assertion exceeds the size limits", truncate(a.Type, 32))
+		}
+	}
 	return out, nil
 }
 
@@ -148,7 +170,7 @@ func evaluateOneHTTP(a rawAssertion, p httpProbe) (bool, string) {
 		}
 		got := p.headers.Get(a.Key)
 		if !evaluateString(got, a.Compare, target) {
-			return false, fmt.Sprintf("header %q: expected %s %q, got %q", a.Key, compareLabel(a.Compare), target, got)
+			return false, fmt.Sprintf("header %q: expected %s %q, got %q", a.Key, compareLabel(a.Compare), target, truncate(got, maxEchoedValue))
 		}
 	case assertionTextBody:
 		target, err := decodeStringTarget(a.Target)

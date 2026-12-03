@@ -1,4 +1,5 @@
 import { Button, Card, CardContent, Input, Label } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { ActivityIcon } from "lucide-react";
 import Link from "next/link";
 import { signIn } from "~/auth";
@@ -7,7 +8,7 @@ import { signupsEnabled } from "~/lib/signups";
 export default function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; callbackUrl?: string }>;
+  searchParams: Promise<{ error?: string; code?: string; callbackUrl?: string }>;
 }) {
   return <LoginForm searchParamsPromise={searchParams} />;
 }
@@ -15,10 +16,11 @@ export default function LoginPage({
 async function LoginForm({
   searchParamsPromise,
 }: {
-  searchParamsPromise: Promise<{ error?: string; callbackUrl?: string }>;
+  searchParamsPromise: Promise<{ error?: string; code?: string; callbackUrl?: string }>;
 }) {
   const params = await searchParamsPromise;
   const error = params.error;
+  const rateLimited = params.code === "rate_limited";
   const callbackUrl = params.callbackUrl ?? "/";
 
   return (
@@ -53,6 +55,7 @@ async function LoginForm({
                 name="email"
                 type="email"
                 autoComplete="email"
+                maxLength={LIMITS.email}
                 required
                 placeholder="you@example.com"
               />
@@ -64,12 +67,17 @@ async function LoginForm({
                 name="password"
                 type="password"
                 autoComplete="current-password"
+                maxLength={LIMITS.passwordMax}
                 required
               />
             </div>
             {error ? (
               <p className="text-destructive text-sm">
-                {error === "CredentialsSignin" ? "Invalid email or password" : error}
+                {rateLimited
+                  ? "Too many sign-in attempts. Try again in a few minutes."
+                  : error === "CredentialsSignin"
+                    ? "Invalid email or password"
+                    : error}
               </p>
             ) : null}
             <Button type="submit">Sign in</Button>

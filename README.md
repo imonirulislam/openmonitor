@@ -39,6 +39,10 @@ docker compose up --build                  # migrations run automatically
 docker compose --profile seed up seed      # optional demo data + admin user
 ```
 
+This is a dev stack: it runs on published dev-only secrets, binds every port to 127.0.0.1
+and lets its checkers probe private addresses. Don't expose it; for a real host see
+[DEPLOYMENT.md](DEPLOYMENT.md#self-hosting-everything).
+
 To exercise multi-region probing locally, start four extra checkers alongside the
 default one. The seed creates a shared probe location per region, and each checker
 authenticates with that region's token:
@@ -59,8 +63,11 @@ Seeded login: `admin@openmonitor.local` / `changeme`.
 # 1. Install
 bun install
 
-# 2. Copy env
+# 2. Copy env and append secrets (web and api refuse to start without them)
 cp .env.example .env
+for k in AUTH_SECRET PROBE_API_KEY PAGE_UNLOCK_SECRET CRON_SECRET; do
+  echo "$k=\"$(openssl rand -hex 32)\"" >> .env
+done
 
 # 3. Start the datastores
 docker compose up -d postgres clickhouse
@@ -102,6 +109,15 @@ database. To browse it: `docker compose --profile tools up -d ch-ui`, then
 http://localhost:5436 and add a connection to `http://clickhouse:8123`.
 
 Default seeded admin: `admin@openmonitor.local` / `changeme`.
+
+**Settings → System** is operator-only: it appears for emails listed in `OPERATOR_EMAILS`
+and for nobody when that is unset. The Docker stack defaults it to the seeded admin; with
+`bun run dev`, set it in `.env`. Operators are also the only ones who can deactivate
+accounts, and an operator address cannot sign up or be invited by link — create it with the
+`packages/auth` bootstrap script.
+
+The checker refuses loopback and private targets unless `CHECKER_ALLOW_PRIVATE_TARGETS=true`.
+The Docker stack sets it; a shared probe fleet must not.
 
 ## Common scripts
 

@@ -1,6 +1,8 @@
-import { db, desc, inArray, schema, sql } from "@openmonitor/db";
+import { and, db, desc, eq, inArray, schema, sql } from "@openmonitor/db";
 import { SectionGroupTitle, Separator } from "@openmonitor/ui";
+import { notFound } from "next/navigation";
 import { AuditLogsTable, type AuditRow } from "~/components/audit-logs-table";
+import { getCurrentWorkspace } from "~/lib/workspace";
 
 const ROW_LIMIT = 2000;
 
@@ -10,16 +12,21 @@ const TARGET_PATH: Record<string, string> = {
 };
 
 export default async function AuditLogsPage() {
+  const { workspaceId, role } = await getCurrentWorkspace();
+  if (role !== "admin") notFound();
   const conn = db();
+  const mine = eq(schema.auditLogs.workspaceId, workspaceId);
 
   const [countRow] = await conn
     .select({ totalCount: sql<number>`count(*)::int` })
-    .from(schema.auditLogs);
+    .from(schema.auditLogs)
+    .where(mine);
   const totalCount = countRow?.totalCount ?? 0;
 
   const logs = await conn
     .select()
     .from(schema.auditLogs)
+    .where(mine)
     .orderBy(desc(schema.auditLogs.createdAt))
     .limit(ROW_LIMIT);
 
@@ -35,7 +42,12 @@ export default async function AuditLogsPage() {
           await conn
             .select({ id: schema.monitors.id, name: schema.monitors.name })
             .from(schema.monitors)
-            .where(inArray(schema.monitors.id, monitorIdsToLookup))
+            .where(
+              and(
+                eq(schema.monitors.workspaceId, workspaceId),
+                inArray(schema.monitors.id, monitorIdsToLookup),
+              ),
+            )
         ).map((r) => [r.id, r.name]),
       )
     : new Map<string, string>();
@@ -46,7 +58,12 @@ export default async function AuditLogsPage() {
           await conn
             .select({ id: schema.incidents.id, title: schema.incidents.title })
             .from(schema.incidents)
-            .where(inArray(schema.incidents.id, incidentIdsToLookup))
+            .where(
+              and(
+                eq(schema.incidents.workspaceId, workspaceId),
+                inArray(schema.incidents.id, incidentIdsToLookup),
+              ),
+            )
         ).map((r) => [r.id, r.title]),
       )
     : new Map<string, string>();
@@ -64,7 +81,12 @@ export default async function AuditLogsPage() {
           await conn
             .select({ id: schema.monitors.id, slug: schema.monitors.slug })
             .from(schema.monitors)
-            .where(inArray(schema.monitors.id, allMonitorIds))
+            .where(
+              and(
+                eq(schema.monitors.workspaceId, workspaceId),
+                inArray(schema.monitors.id, allMonitorIds),
+              ),
+            )
         ).map((r) => [r.id, r.slug]),
       )
     : new Map<string, string>();
@@ -75,7 +97,12 @@ export default async function AuditLogsPage() {
           await conn
             .select({ id: schema.incidents.id, number: schema.incidents.number })
             .from(schema.incidents)
-            .where(inArray(schema.incidents.id, allIncidentIds))
+            .where(
+              and(
+                eq(schema.incidents.workspaceId, workspaceId),
+                inArray(schema.incidents.id, allIncidentIds),
+              ),
+            )
         ).map((r) => [r.id, String(r.number)]),
       )
     : new Map<string, string>();

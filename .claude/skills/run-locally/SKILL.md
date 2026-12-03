@@ -11,9 +11,12 @@ description: Get the whole stack running on the user's machine. Use when the use
 # 1. Install all workspace deps
 bun install
 
-# 2. Copy env
+# 2. Copy env, then append secrets. .env.example ships none: web and api refuse
+#    to start without them and reject the old "change-me-…" placeholders.
 cp .env.example .env
-# Edit .env if needed — defaults work for the local docker-compose datastores.
+for k in AUTH_SECRET PROBE_API_KEY PAGE_UNLOCK_SECRET CRON_SECRET; do
+  echo "$k=\"$(openssl rand -hex 32)\"" >> .env
+done
 
 # 3. Start the datastores
 docker compose up -d postgres clickhouse
@@ -42,11 +45,14 @@ node app. Run it separately:
 
 ```bash
 cd apps/checker
-go run .
+PROBE_TOKEN=omp_dev_local_change_me CHECKER_ALLOW_PRIVATE_TARGETS=true go run .
 ```
 
-It will fail until the API is up and `PROBE_API_KEY` matches. The default `.env` sets it
-to `change-me-probe-key`; keep it consistent.
+It reads its real environment, not `.env`, and exits without `PROBE_TOKEN` (the seed
+creates the location for `omp_dev_local_change_me`). `CHECKER_ALLOW_PRIVATE_TARGETS=true`
+is what lets it probe `localhost` and other private addresses; without it those monitors
+fail with `target address is not allowed (private or link-local)`. Local use only — a
+checker serving other people's monitors must leave it off.
 
 ## Sanity checks
 
@@ -57,8 +63,16 @@ to `change-me-probe-key`; keep it consistent.
 
 ## Common issues
 
-- **`AUTH_SECRET` errors on web** — generate one with `openssl rand -base64 32`, paste into
-  `.env`.
+- **web or api exits on startup naming `AUTH_SECRET`, `PROBE_API_KEY`, `PAGE_UNLOCK_SECRET`
+  or `CRON_SECRET`** — the value is missing, too short (`PAGE_UNLOCK_SECRET` needs 32+
+  chars) or one of the old placeholders. An `.env` copied before this check existed still
+  has `change-me-…` values; delete those lines and run the loop from step 2. The same
+  `.env` feeds `docker compose`, so this applies to the Docker path too.
+- **No System tab under Settings** — it is operator-only. Put your login email in
+  `OPERATOR_EMAILS` in `.env` and restart web. The Docker stack defaults it to the seeded
+  admin.
+- **Monitor fails with `target address is not allowed`** — the checker is running without
+  `CHECKER_ALLOW_PRIVATE_TARGETS=true` and the target is loopback or private.
 - **DB connection refused** — `docker compose ps` to confirm Postgres is up; `docker
   compose logs postgres` to see why if not.
 - **Checker can't reach api** — make sure `bun run dev` started the API (port 5002). The
@@ -79,6 +93,11 @@ next to the default `local` one. The seed creates a shared probe location for ea
 with token `omp_dev_<region>_change_me`. Useful for exercising the per-region status
 reduction and the Regions panel; all five probe from the same host so latency is not
 representative.
+
+`docker-compose.yml` is a dev stack: with an empty or absent `.env` it falls back to
+published dev-only secrets, binds every port to 127.0.0.1, and runs its checkers with
+`CHECKER_ALLOW_PRIVATE_TARGETS=true`. Never expose it as-is; a real host layers
+`docker-compose.prod.yml` on top (see DEPLOYMENT.md).
 
 This builds and runs all five apps + Postgres. A one-shot `migrate` service applies
 migrations before any schema-reading service starts, so this works on an empty volume

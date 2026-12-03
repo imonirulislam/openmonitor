@@ -22,6 +22,10 @@ spec:
             - { name: PROBE_TOKEN, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: PROBE_TOKEN } } }
             - { name: CHECKER_REFRESH_INTERVAL, value: "30s" }
             - { name: CHECKER_DEFAULT_TIMEOUT_MS, value: "10000" }
+            # Shared fleet: keep it off, or any tenant's monitor can probe
+            # cluster-internal Services and pod IPs. Link-local and metadata
+            # addresses are refused either way.
+            - { name: CHECKER_ALLOW_PRIVATE_TARGETS, value: "false" }
           envFrom:
             - secretRef: { name: open-monitor-secrets }
           resources:

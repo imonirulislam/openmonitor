@@ -20,6 +20,7 @@
     "@openmonitor/db": "workspace:*",
     "@openmonitor/regions": "workspace:*",
     "@openmonitor/ui": "workspace:*",
+    "@openmonitor/validators": "workspace:*",
     "@tanstack/react-table": "^8.20.5",
     "date-fns": "^4.1.0",
     "dotenv": "^16.4.5",

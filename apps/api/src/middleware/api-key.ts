@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
 
 /**
@@ -13,25 +14,24 @@ import type { MiddlewareHandler } from "hono";
  * matching a caller that sends no token.
  */
 export function apiKeyAuth(expected: string | Array<string | undefined>): MiddlewareHandler {
-  const keys = (Array.isArray(expected) ? expected : [expected]).filter(
-    (k): k is string => typeof k === "string" && k.length > 0,
-  );
+  const keys = (Array.isArray(expected) ? expected : [expected])
+    .filter((k): k is string => typeof k === "string" && k.length > 0)
+    .map(digest);
 
   return async (c, next) => {
     const header = c.req.header("authorization") ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-    if (!token || !keys.some((k) => timingSafeEqual(token, k))) {
+    const presented = digest(token);
+    // Every key is compared, so timing doesn't say which one matched.
+    const matched = keys.map((k) => timingSafeEqual(presented, k)).some(Boolean);
+    if (!token || !matched) {
       return c.json({ error: "unauthorized" }, 401);
     }
     await next();
   };
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
+// Digests are equal length whatever the inputs, so the comparison leaks no key length.
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value).digest();
 }

@@ -1,0 +1,79 @@
+# Production override for the single-box self-host. Layer it on the dev stack:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Every secret is required and has no default, so a missing one stops compose
+# instead of starting on a published value. Generate them with
+# ./deploy/gen-secrets.sh and copy them into .env. Needs Compose 2.24+ (!reset).
+#
+# The app ports stay on loopback from the base file; put a TLS reverse proxy on
+# the host in front of web (5001), api (5002), status-page (5003) and
+# marketing (5005).
+
+services:
+  postgres:
+    ports: !reset []
+
+  clickhouse:
+    ports: !reset []
+
+  wsproxy:
+    ports: !reset []
+
+  api:
+    environment:
+      PROBE_API_KEY: ${PROBE_API_KEY:?set PROBE_API_KEY}
+      CRON_SECRET: ${CRON_SECRET:?set CRON_SECRET}
+      PAGE_UNLOCK_SECRET: ${PAGE_UNLOCK_SECRET:?set PAGE_UNLOCK_SECRET}
+      # The base file defaults this to the hosted domain; empty means unset.
+      STATUS_PAGE_ROOT_DOMAIN: ${STATUS_PAGE_ROOT_DOMAIN:-}
+
+  notifier:
+    environment:
+      CRON_SECRET: ${CRON_SECRET:?set CRON_SECRET}
+    ports: !reset []
+
+  web:
+    environment:
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
+      AUTH_URL: ${AUTH_URL:?set AUTH_URL to the public https origin of the admin app}
+      PROBE_API_KEY: ${PROBE_API_KEY:?set PROBE_API_KEY}
+      STATUS_PAGE_ROOT_DOMAIN: ${STATUS_PAGE_ROOT_DOMAIN:-}
+      # With AUTH_URL, the hosts a tenant may not claim as a custom domain.
+      NEXT_PUBLIC_STATUS_PAGE_URL: ${NEXT_PUBLIC_STATUS_PAGE_URL:?set NEXT_PUBLIC_STATUS_PAGE_URL to the public status-page origin}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL to the public API origin}
+      # The base file defaults this to the seeded demo admin. Unset here means
+      # nobody is an operator: shared probe locations are read-only and
+      # Settings → System is hidden.
+      OPERATOR_EMAILS: ${OPERATOR_EMAILS:-}
+
+  status-page:
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL to the public API origin}
+
+  checker:
+    environment:
+      # Not required at interpolation time: the token can only be minted once
+      # web is up. The checker exits and restarts until it is set.
+      PROBE_TOKEN: ${PROBE_TOKEN:-}
+      # Off unless every workspace on this box is yours: with it on, any tenant's
+      # monitor can probe postgres, clickhouse and the rest of this network.
+      CHECKER_ALLOW_PRIVATE_TARGETS: ${CHECKER_ALLOW_PRIVATE_TARGETS:-false}
+
+  # The multi-region profile is a dev aid: its tokens are published in the base
+  # file. Don't start it here; if it is started anyway, it gets the same guard.
+  checker-eu-west:
+    environment:
+      CHECKER_ALLOW_PRIVATE_TARGETS: ${CHECKER_ALLOW_PRIVATE_TARGETS:-false}
+
+  checker-us-east:
+    environment:
+      CHECKER_ALLOW_PRIVATE_TARGETS: ${CHECKER_ALLOW_PRIVATE_TARGETS:-false}
+
+  checker-ap-south:
+    environment:
+      CHECKER_ALLOW_PRIVATE_TARGETS: ${CHECKER_ALLOW_PRIVATE_TARGETS:-false}
+
+  checker-sa-east:
+    environment:
+      CHECKER_ALLOW_PRIVATE_TARGETS: ${CHECKER_ALLOW_PRIVATE_TARGETS:-false}

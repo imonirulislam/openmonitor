@@ -2,24 +2,19 @@
 
 import { and, db, eq, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { isUuid, longText, name, title } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logAudit } from "~/lib/audit";
-import { getCurrentWorkspace } from "~/lib/workspace";
+import { requireEditor } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
 const writeSchema = z.object({
-  name: z.string().min(1).max(200),
-  titleTemplate: z.string().min(1).max(300),
-  messageTemplate: z.string().min(1).max(5000),
+  name: name(),
+  titleTemplate: title(),
+  messageTemplate: longText(),
 });
-
-async function requireEditor() {
-  const ws = await getCurrentWorkspace();
-  if (ws.role === "viewer") throw new Error("forbidden: editor role required");
-  return ws;
-}
 
 function templateScope(id: string, workspaceId: string) {
   return and(
@@ -41,6 +36,8 @@ export async function createIncidentTemplate(formData: FormData) {
   });
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "incident_template.created",
     targetType: "incident",
     targetId: null,
@@ -53,9 +50,10 @@ export async function createIncidentTemplate(formData: FormData) {
 
 export async function updateIncidentTemplate(id: string, formData: FormData) {
   const ws = await requireEditor();
+  if (!isUuid(id)) notFound();
   const parsed = parseOrFlash(writeSchema, Object.fromEntries(formData), "/settings/templates");
 
-  await db()
+  const [updated] = await db()
     .update(schema.incidentTemplates)
     .set({
       name: parsed.name,
@@ -63,9 +61,13 @@ export async function updateIncidentTemplate(id: string, formData: FormData) {
       messageTemplate: parsed.messageTemplate,
       updatedAt: new Date(),
     })
-    .where(templateScope(id, ws.workspaceId));
+    .where(templateScope(id, ws.workspaceId))
+    .returning({ id: schema.incidentTemplates.id });
+  if (!updated) notFound();
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "incident_template.updated",
     targetType: "incident",
     targetId: null,
@@ -78,11 +80,19 @@ export async function updateIncidentTemplate(id: string, formData: FormData) {
 
 export async function deleteIncidentTemplate(id: string) {
   const ws = await requireEditor();
-  await db().delete(schema.incidentTemplates).where(templateScope(id, ws.workspaceId));
+  if (!isUuid(id)) notFound();
+  const [deleted] = await db()
+    .delete(schema.incidentTemplates)
+    .where(templateScope(id, ws.workspaceId))
+    .returning({ name: schema.incidentTemplates.name });
+  if (!deleted) notFound();
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "incident_template.deleted",
     targetType: "incident",
     targetId: null,
+    targetLabel: deleted.name,
   });
   revalidatePath("/settings/templates");
   redirect(withToastRedirect("/settings/templates", "Template deleted", "info"));

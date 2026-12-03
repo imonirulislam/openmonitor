@@ -1,7 +1,8 @@
 "use client";
 
 import { Button, Card, cn, Input, Select } from "@openmonitor/ui";
-import { Link2Icon, Link2OffIcon, Trash2Icon } from "lucide-react";
+import { LIMITS } from "@openmonitor/validators";
+import { Link2Icon, Link2OffIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { AddComponentMenu } from "./page-component-add-menu";
 import {
   type ComponentDraft,
@@ -41,14 +42,14 @@ export function ComponentRow({
         placeholder="Name"
         className="h-8 flex-1"
         required
-        maxLength={200}
+        maxLength={LIMITS.name}
       />
       <Input
         value={component.description ?? ""}
         onChange={(e) => onChange({ description: e.target.value || null })}
         placeholder="Description"
         className="h-8 flex-1"
-        maxLength={2000}
+        maxLength={LIMITS.description}
       />
       <div className="flex w-44 shrink-0 items-center gap-1.5 text-muted-foreground text-xs">
         {isStatic ? (
@@ -108,6 +109,7 @@ export function GroupRow({
   components,
   monitors,
   usedMonitorIds,
+  canAdd,
   onChange,
   onDelete,
   onAddStatic,
@@ -120,6 +122,8 @@ export function GroupRow({
   components: ComponentDraft[];
   monitors: Monitor[];
   usedMonitorIds: Set<string>;
+  /** False once the group or the page is at its component cap. */
+  canAdd: boolean;
   onChange: (patch: Partial<GroupDraft>) => void;
   onDelete: () => void;
   onAddStatic: () => void;
@@ -138,15 +142,21 @@ export function GroupRow({
           placeholder="Group name"
           className="h-8 flex-1"
           required
-          maxLength={200}
+          maxLength={LIMITS.name}
         />
-        <AddComponentMenu
-          monitors={monitors}
-          usedMonitorIds={usedMonitorIds}
-          onStatic={onAddStatic}
-          onMonitor={onAddMonitor}
-          variant="ghost"
-        />
+        {canAdd ? (
+          <AddComponentMenu
+            monitors={monitors}
+            usedMonitorIds={usedMonitorIds}
+            onStatic={onAddStatic}
+            onMonitor={onAddMonitor}
+            variant="ghost"
+          />
+        ) : (
+          <Button type="button" size="sm" variant="ghost" disabled>
+            <PlusIcon /> Add Component
+          </Button>
+        )}
         <label className="flex items-center gap-1.5 px-2 text-muted-foreground text-xs">
           <input
             type="checkbox"

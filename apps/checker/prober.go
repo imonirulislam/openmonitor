@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -19,16 +20,16 @@ const maxAssertionBodyBytes = 1 << 20
 // dispatchProbe routes a monitor to the appropriate per-kind prober. Empty
 // kinds default to HTTP for back-compat with rows written before monitor kinds
 // were introduced.
-func dispatchProbe(ctx context.Context, m Monitor, defaultTimeout time.Duration) ProbeOutcome {
+func dispatchProbe(ctx context.Context, m Monitor, defaultTimeout time.Duration, allowPrivate bool) ProbeOutcome {
 	switch m.Kind {
 	case "tcp":
-		return probeTCP(ctx, m, defaultTimeout)
+		return probeTCP(ctx, m, defaultTimeout, allowPrivate)
 	case "dns":
-		return probeDNS(ctx, m, defaultTimeout)
+		return probeDNS(ctx, m, defaultTimeout, allowPrivate)
 	case "http", "":
-		return probe(ctx, m, defaultTimeout)
+		return probe(ctx, m, defaultTimeout, allowPrivate)
 	}
-	errMsg := "unknown monitor kind: " + m.Kind
+	errMsg := truncate("unknown monitor kind: "+m.Kind, 500)
 	return ProbeOutcome{Status: "down", Error: &errMsg}
 }
 
@@ -48,7 +49,7 @@ type ProbeOutcome struct {
 	LatencyTransferMs *int
 }
 
-func probe(ctx context.Context, m Monitor, defaultTimeout time.Duration) ProbeOutcome {
+func probe(ctx context.Context, m Monitor, defaultTimeout time.Duration, allowPrivate bool) ProbeOutcome {
 	timeout := defaultTimeout
 	if m.TimeoutMs > 0 {
 		timeout = time.Duration(m.TimeoutMs) * time.Millisecond
@@ -95,7 +96,7 @@ func probe(ctx context.Context, m Monitor, defaultTimeout time.Duration) ProbeOu
 		req, err = http.NewRequestWithContext(probeCtx, method, m.URL, nil)
 	}
 	if err != nil {
-		errMsg := err.Error()
+		errMsg := truncate(err.Error(), 500)
 		return ProbeOutcome{Status: "down", Error: &errMsg}
 	}
 	for _, h := range m.Headers {
@@ -115,6 +116,9 @@ func probe(ctx context.Context, m Monitor, defaultTimeout time.Duration) ProbeOu
 	// full connect path each time, not a warm socket.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
+	// With a proxy the dialed address is the proxy's, so the guard would check the wrong host.
+	transport.Proxy = nil
+	transport.DialContext = guardedDialer(timeout, allowPrivate).DialContext
 	client := &http.Client{Timeout: timeout, Transport: transport}
 	defer client.CloseIdleConnections()
 	// Honor follow_redirects from the monitor config. Default Go behavior is to
@@ -132,7 +136,7 @@ func probe(ctx context.Context, m Monitor, defaultTimeout time.Duration) ProbeOu
 	phases := computePhases(start, dnsStart, dnsDone, connectStart, connectDone, tlsStart, tlsDone, firstByte, end)
 
 	if err != nil {
-		errMsg := truncate(err.Error(), 500)
+		errMsg := truncate(probeErrorMessage(err), 500)
 		return ProbeOutcome{
 			Status:            "down",
 			LatencyMs:         &latency,
@@ -248,6 +252,15 @@ func computePhases(
 		p.transfer = &ms
 	}
 	return p
+}
+
+// probeErrorMessage drops the dial detail from a guard rejection, which would
+// otherwise tell a tenant what an internal name resolves to.
+func probeErrorMessage(err error) string {
+	if errors.Is(err, errBlockedAddr) {
+		return errBlockedAddr.Error()
+	}
+	return scrubDNSError(err)
 }
 
 func truncate(s string, n int) string {

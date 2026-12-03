@@ -1,4 +1,5 @@
 import { and, db, eq, schema } from "@openmonitor/db";
+import { isUuid } from "@openmonitor/validators";
 import { notFound } from "next/navigation";
 
 /**
@@ -17,12 +18,6 @@ import { notFound } from "next/navigation";
  * non-uuid string to a uuid column makes Postgres raise `invalid input syntax`
  * rather than returning no rows, so `or(eq(id), eq(slug))` would throw.
  */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isUuid(value: string): boolean {
-  return UUID.test(value);
-}
-
 async function bySlug(
   table: typeof schema.monitors | typeof schema.statusPages | typeof schema.heartbeatMonitors,
   param: string,
@@ -88,30 +83,39 @@ export async function incidentIdFrom(param: string, workspaceId: string): Promis
  * redirect and revalidate against the address the browser is actually on. A
  * `revalidatePath` aimed at the uuid form wouldn't invalidate the slug page the
  * user is looking at, so this is correctness, not just cosmetics.
+ *
+ * Scoped to the caller's workspace and a 404 otherwise, so an action given
+ * another tenant's uuid stops here, before its own write.
  */
 async function slugOf(
   table: typeof schema.monitors | typeof schema.statusPages | typeof schema.heartbeatMonitors,
   id: string,
+  workspaceId: string,
 ): Promise<string> {
+  if (!isUuid(id)) notFound();
   const [row] = await db()
     .select({ slug: table.slug })
     .from(table)
-    .where(eq(table.id, id))
+    .where(and(eq(table.id, id), eq(table.workspaceId, workspaceId)))
     .limit(1);
-  // Falling back to the uuid keeps a redirect working if the row was deleted by
-  // the very action doing the redirecting.
-  return row?.slug ?? id;
+  if (!row) notFound();
+  return row.slug;
 }
 
-export const monitorSlug = (id: string) => slugOf(schema.monitors, id);
-export const statusPageSlug = (id: string) => slugOf(schema.statusPages, id);
-export const heartbeatSlug = (id: string) => slugOf(schema.heartbeatMonitors, id);
+export const monitorSlug = (id: string, workspaceId: string) =>
+  slugOf(schema.monitors, id, workspaceId);
+export const statusPageSlug = (id: string, workspaceId: string) =>
+  slugOf(schema.statusPages, id, workspaceId);
+export const heartbeatSlug = (id: string, workspaceId: string) =>
+  slugOf(schema.heartbeatMonitors, id, workspaceId);
 
-export async function incidentNumber(id: string): Promise<string> {
+export async function incidentNumber(id: string, workspaceId: string): Promise<string> {
+  if (!isUuid(id)) notFound();
   const [row] = await db()
     .select({ number: schema.incidents.number })
     .from(schema.incidents)
-    .where(eq(schema.incidents.id, id))
+    .where(and(eq(schema.incidents.id, id), eq(schema.incidents.workspaceId, workspaceId)))
     .limit(1);
-  return row ? String(row.number) : id;
+  if (!row) notFound();
+  return String(row.number);
 }

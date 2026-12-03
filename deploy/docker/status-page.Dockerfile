@@ -12,6 +12,7 @@ COPY packages/diagnostics/package.json ./packages/diagnostics/
 COPY packages/notifications/package.json ./packages/notifications/
 COPY packages/regions/package.json ./packages/regions/
 COPY packages/tsconfig/package.json ./packages/tsconfig/
+COPY packages/validators/package.json ./packages/validators/
 COPY packages/ui/package.json ./packages/ui/
 COPY apps/api/package.json ./apps/api/
 COPY apps/notifier/package.json ./apps/notifier/

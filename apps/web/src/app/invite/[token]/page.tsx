@@ -1,16 +1,21 @@
-import { db, eq, schema } from "@openmonitor/db";
+import { createHash } from "node:crypto";
+import { and, db, eq, schema } from "@openmonitor/db";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@openmonitor/ui";
+import { inviteToken, isUuid, LIMITS } from "@openmonitor/validators";
 import { ActivityIcon } from "lucide-react";
 import { notFound } from "next/navigation";
 import { acceptInvite } from "~/lib/actions/users";
+import { unclaimedAccount } from "~/lib/workspace";
 
 export default async function InvitePage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
+  if (!inviteToken.safeParse(token).success) notFound();
 
+  // Only the SHA-256 of a link is stored.
   const [row] = await db()
     .select()
     .from(schema.verificationTokens)
-    .where(eq(schema.verificationTokens.token, token))
+    .where(eq(schema.verificationTokens.token, createHash("sha256").update(token).digest("hex")))
     .limit(1);
 
   if (!row) notFound();
@@ -20,21 +25,23 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
 
   const parts = row.identifier.split(":");
   if (parts.length !== 4 || parts[0] !== "invite") notFound();
-  const [_prefix, workspaceId, userId, role] = parts;
+  const [, workspaceId, userId, role] = parts;
+  if (!isUuid(workspaceId) || !isUuid(userId)) notFound();
 
-  // Pull workspace name + invitee email so the page reads naturally.
   const [workspace] = await db()
     .select({ name: schema.workspaces.name })
     .from(schema.workspaces)
-    .where(eq(schema.workspaces.id, workspaceId!))
+    .where(eq(schema.workspaces.id, workspaceId))
     .limit(1);
+  // A link only ever sets a first password; the action enforces the same.
   const [user] = await db()
     .select({ email: schema.users.email, name: schema.users.name })
     .from(schema.users)
-    .where(eq(schema.users.id, userId!))
+    .where(and(eq(schema.users.id, userId), unclaimedAccount))
     .limit(1);
 
-  if (!workspace || !user) notFound();
+  if (!workspace) notFound();
+  if (!user) return <Expired />;
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-sm flex-col justify-center px-6">
@@ -68,6 +75,7 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
                 id="name"
                 name="name"
                 required
+                maxLength={LIMITS.name}
                 defaultValue={user.name ?? ""}
                 placeholder="Your name"
               />
@@ -79,7 +87,8 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
                 name="password"
                 type="password"
                 autoComplete="new-password"
-                minLength={8}
+                minLength={LIMITS.passwordMin}
+                maxLength={LIMITS.passwordMax}
                 required
               />
             </div>
@@ -90,7 +99,8 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
                 name="confirmPassword"
                 type="password"
                 autoComplete="new-password"
-                minLength={8}
+                minLength={LIMITS.passwordMin}
+                maxLength={LIMITS.passwordMax}
                 required
               />
             </div>

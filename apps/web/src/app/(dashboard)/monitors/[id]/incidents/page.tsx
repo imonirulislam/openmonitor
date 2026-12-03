@@ -1,4 +1,4 @@
-import { db, desc, eq, schema } from "@openmonitor/db";
+import { and, db, desc, eq, schema } from "@openmonitor/db";
 import { notFound } from "next/navigation";
 import { IncidentsTable } from "~/components/incidents-table";
 import { monitorIdFrom } from "~/lib/resolve-entity";
@@ -16,7 +16,7 @@ export default async function MonitorIncidentsPage({
   const [monitor] = await conn
     .select({ id: schema.monitors.id })
     .from(schema.monitors)
-    .where(eq(schema.monitors.id, id))
+    .where(and(eq(schema.monitors.id, id), eq(schema.monitors.workspaceId, workspaceId)))
     .limit(1);
   if (!monitor) notFound();
 

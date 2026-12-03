@@ -15,6 +15,7 @@ import {
   SectionGroupTitle,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { notFound } from "next/navigation";
 import { CopyButton } from "~/components/copy-button";
 import { deleteHeartbeat, rotateHeartbeatToken, updateHeartbeat } from "~/lib/actions/heartbeats";
@@ -112,7 +113,7 @@ export default async function HeartbeatEdit({ params }: { params: Promise<{ id: 
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="name">Name</Label>
-            <Input id="name" name="name" defaultValue={hb.name} required />
+            <Input id="name" name="name" defaultValue={hb.name} required maxLength={LIMITS.name} />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="description">Description</Label>
@@ -120,6 +121,7 @@ export default async function HeartbeatEdit({ params }: { params: Promise<{ id: 
               id="description"
               name="description"
               rows={2}
+              maxLength={LIMITS.description}
               defaultValue={hb.description ?? ""}
             />
           </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { cn, ThemeToggle } from "@openmonitor/ui";
+import { safeHttpUrl } from "@openmonitor/validators";
 import { ActivityIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -29,6 +30,7 @@ function pagePrefixFromPathname(pathname: string): string {
 
 export function SiteHeader({ title, logoUrl }: { title: string; logoUrl?: string | null }) {
   const pathname = usePathname();
+  const logoSrc = safeHttpUrl(logoUrl);
   const prefix = pagePrefixFromPathname(pathname);
   const statusHref = prefix || "/";
   const nav = [
@@ -41,9 +43,9 @@ export function SiteHeader({ title, logoUrl }: { title: string; logoUrl?: string
     <header className="border-b border-border">
       <div className="mx-auto flex h-14 w-full max-w-3xl items-center justify-between gap-4 px-4">
         <Link href={statusHref} className="flex items-center gap-2">
-          {logoUrl ? (
+          {logoSrc ? (
             // biome-ignore lint/performance/noImgElement: tenant-supplied URL, any host
-            <img src={logoUrl} alt="" className="size-7 w-auto max-w-32 object-contain" />
+            <img src={logoSrc} alt="" className="size-7 w-auto max-w-32 object-contain" />
           ) : (
             <div className="flex size-7 items-center justify-center rounded-md bg-foreground text-background">
               <ActivityIcon className="size-4" />

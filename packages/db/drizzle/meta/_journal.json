@@ -183,6 +183,27 @@
       "when": 1777637000000,
       "tag": "0025_drift_digest",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1777638000000,
+      "tag": "0026_probe_location_tenant_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1777639000000,
+      "tag": "0027_custom_domain_lowercase",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1777640000000,
+      "tag": "0028_rate_limit_attempts",
+      "breakpoints": true
     }
   ]
 }

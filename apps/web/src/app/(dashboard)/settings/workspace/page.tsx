@@ -14,6 +14,7 @@ import {
   SectionHeader,
   SectionTitle,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { createWorkspace, deleteWorkspace, renameWorkspace } from "~/lib/actions/workspace";
 import { getCurrentWorkspace } from "~/lib/workspace";
 
@@ -57,6 +58,7 @@ export default async function WorkspaceSettingsPage({
                 name="name"
                 defaultValue={workspace.name}
                 required
+                maxLength={LIMITS.name}
                 disabled={!isAdmin}
               />
             </div>
@@ -70,7 +72,7 @@ export default async function WorkspaceSettingsPage({
                 disabled={!isAdmin}
                 pattern="[a-z0-9-]+"
                 minLength={2}
-                maxLength={80}
+                maxLength={LIMITS.slugLegacy}
                 title="Lowercase letters, numbers, and dashes only (e.g. game-studio)"
               />
               <p className="font-mono text-[10px] text-muted-foreground">
@@ -99,7 +101,13 @@ export default async function WorkspaceSettingsPage({
             <FormCardContent>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="new-name">Name</Label>
-                <Input id="new-name" name="name" required placeholder="Game Studio" />
+                <Input
+                  id="new-name"
+                  name="name"
+                  required
+                  maxLength={LIMITS.name}
+                  placeholder="Game Studio"
+                />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="new-slug">Slug</Label>
@@ -109,6 +117,8 @@ export default async function WorkspaceSettingsPage({
                   required
                   placeholder="game-studio"
                   pattern="[a-z0-9-]+"
+                  minLength={2}
+                  maxLength={LIMITS.dnsLabel}
                 />
               </div>
             </FormCardContent>

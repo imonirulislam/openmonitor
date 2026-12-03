@@ -12,6 +12,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { SettingsIcon } from "lucide-react";
 import { useState } from "react";
 import { CheckboxPicker, type PickerItem } from "./checkbox-picker";
@@ -55,7 +56,7 @@ export function ChannelSheet({
               name="name"
               defaultValue={channel.name}
               required
-              maxLength={200}
+              maxLength={LIMITS.name}
             />
           </div>
 
@@ -67,6 +68,7 @@ export function ChannelSheet({
               type="url"
               defaultValue={channel.webhookUrl}
               required
+              maxLength={LIMITS.slackWebhookUrl}
             />
           </div>
 

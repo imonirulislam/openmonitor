@@ -138,7 +138,7 @@ func (r *Runner) runOne(ctx context.Context, m Monitor) {
 	// result so transient retried failures don't show up as spurious "down"
 	// rows in the logs / events stream. Each attempt respects the per-monitor
 	// timeout. Between attempts we wait RetryDelaySeconds (default 5s).
-	out := dispatchProbe(ctx, m, r.cfg.DefaultTimeout)
+	out := dispatchProbe(ctx, m, r.cfg.DefaultTimeout, r.cfg.AllowPrivateTargets)
 	for attempt := 1; attempt <= m.RetryCount; attempt++ {
 		if out.Status == "up" {
 			break
@@ -149,7 +149,7 @@ func (r *Runner) runOne(ctx context.Context, m Monitor) {
 		case <-time.After(time.Duration(max(m.RetryDelaySeconds, 1)) * time.Second):
 		}
 		log.Printf("retry %d/%d for monitor %s", attempt, m.RetryCount, m.Slug)
-		out = dispatchProbe(ctx, m, r.cfg.DefaultTimeout)
+		out = dispatchProbe(ctx, m, r.cfg.DefaultTimeout, r.cfg.AllowPrivateTargets)
 	}
 	checkedAt := time.Now().UTC().Format(time.RFC3339)
 	if err := r.api.PostResult(ctx, ProbeResult{

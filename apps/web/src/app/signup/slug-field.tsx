@@ -1,6 +1,7 @@
 "use client";
 
 import { Input, Label } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { useState } from "react";
 
 /** Address field with a live preview of the resulting URL. */
@@ -20,7 +21,7 @@ export function SlugField({ statusPageUrl }: { statusPageUrl: string }) {
         onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
         required
         minLength={2}
-        maxLength={80}
+        maxLength={LIMITS.dnsLabel}
         autoComplete="off"
         spellCheck={false}
         placeholder="acme"

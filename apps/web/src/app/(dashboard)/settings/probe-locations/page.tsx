@@ -15,6 +15,7 @@ import {
   SectionHeader,
   SectionTitle,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { CopyButton } from "~/components/copy-button";
 import {
   type MonitorOption,
@@ -145,7 +146,13 @@ export default async function ProbeLocationsPage({
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="name">Name</Label>
-                <Input id="name" name="name" required placeholder="EU West (Frankfurt)" />
+                <Input
+                  id="name"
+                  name="name"
+                  required
+                  maxLength={LIMITS.probeLocationName}
+                  placeholder="EU West (Frankfurt)"
+                />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="region">Region</Label>
@@ -155,6 +162,7 @@ export default async function ProbeLocationsPage({
                   required
                   placeholder="eu-west"
                   pattern="[a-z0-9\-]+"
+                  maxLength={LIMITS.region}
                 />
                 <p className="text-muted-foreground text-xs">
                   Lowercase, numbers and dashes. Stored on every probe result.
@@ -162,7 +170,12 @@ export default async function ProbeLocationsPage({
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="provider">Provider</Label>
-                <Input id="provider" name="provider" placeholder="contabo" maxLength={50} />
+                <Input
+                  id="provider"
+                  name="provider"
+                  placeholder="contabo"
+                  maxLength={LIMITS.provider}
+                />
                 <p className="text-muted-foreground text-xs">
                   Optional. Left blank, a known region code is labelled with its usual host — which
                   is wrong for your own box reusing that code.

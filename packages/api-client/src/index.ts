@@ -38,6 +38,8 @@ export type StatusPageBranding = {
   contactUrl: string | null;
   /** Whether the footer carries "Monitored by OpenMonitor". */
   showAttribution: boolean;
+  /** Behind a password. Such a page has no RSS feed and only a neutral badge. */
+  protected: boolean;
 };
 
 export type StatusComponent = {
@@ -276,13 +278,17 @@ export class ApiClient {
    * Submit a password to unlock a status page. Returns the signed token to
    * store as a cookie, or `null` on bad password. Status-page server actions
    * call this; visitors don't hit the API directly.
+   *
+   * A page with no password answers `protected: false` and an empty token:
+   * there is nothing to unlock and nothing worth storing. Throws
+   * `TooManyAttemptsError` when the page's attempt budget is spent.
    */
   async unlockPage(options: {
     workspace?: string;
     page?: string;
     host?: string;
     password: string;
-  }): Promise<{ token: string } | null> {
+  }): Promise<{ token: string; protected: boolean } | null> {
     const res = await this.fetchFn(`${this.baseUrl}/v1/pages/unlock`, {
       method: "POST",
       headers: { "content-type": "application/json", ...this.headers },
@@ -290,12 +296,16 @@ export class ApiClient {
       cache: "no-store",
     });
     if (res.status === 401) return null;
+    if (res.status === 429) {
+      throw new TooManyAttemptsError(Number(res.headers.get("retry-after")) || 60);
+    }
+    if (res.status === 404) throw new NotFoundError();
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       throw new Error(`api ${res.status}: ${body || res.statusText}`);
     }
-    const json = (await res.json()) as { token: string };
-    return { token: json.token };
+    const json = (await res.json()) as { token?: string; protected?: boolean };
+    return { token: json.token ?? "", protected: json.protected !== false };
   }
 
   private async get<T>(path: string): Promise<T> {
@@ -345,5 +355,13 @@ export class NotFoundError extends Error {
   constructor() {
     super("not found");
     this.name = "NotFoundError";
+  }
+}
+
+/** Thrown when the API answers 429: too many unlock attempts on this page for now. */
+export class TooManyAttemptsError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super("too many attempts");
+    this.name = "TooManyAttemptsError";
   }
 }

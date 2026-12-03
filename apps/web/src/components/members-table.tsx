@@ -16,6 +16,8 @@ export type MemberRow = {
   isSelf: boolean;
   /** True when the viewer can edit this row (admin && not self). */
   canEdit: boolean;
+  /** `users.is_active` is deployment-wide, so only an instance operator may flip it. */
+  canSetActive: boolean;
 };
 
 const ROLE_VARIANT: Record<MemberRow["role"], "default" | "info" | "outline"> = {
@@ -113,11 +115,13 @@ const columns: ColumnDef<MemberRow>[] = [
       if (!m.canEdit) return <div />;
       return (
         <div className="flex justify-end gap-2">
-          <form action={setUserActive.bind(null, m.userId, !m.isActive)}>
-            <Button variant="ghost" size="sm" type="submit" className="text-xs">
-              {m.isActive ? "Deactivate" : "Reactivate"}
-            </Button>
-          </form>
+          {m.canSetActive ? (
+            <form action={setUserActive.bind(null, m.userId, !m.isActive)}>
+              <Button variant="ghost" size="sm" type="submit" className="text-xs">
+                {m.isActive ? "Deactivate" : "Reactivate"}
+              </Button>
+            </form>
+          ) : null}
           <form action={removeMember.bind(null, m.userId)}>
             <Button
               variant="ghost"

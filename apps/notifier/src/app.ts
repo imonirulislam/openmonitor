@@ -1,5 +1,7 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { db, runTracked } from "@openmonitor/db";
 import { Hono } from "hono";
+import { secureHeaders } from "hono/secure-headers";
 import { env } from "./env";
 import { sweepHeartbeats } from "./heartbeat-sweeper";
 import { sweepProbeLocations } from "./location-sweeper";
@@ -24,12 +26,18 @@ export const SWEEP_TASK = "notifier.sweep";
 export function createApp() {
   const app = new Hono();
 
+  app.use(secureHeaders());
+
   app.get("/health", (c) => c.json({ ok: true, service: "notifier" }));
 
   app.use("/cron/*", async (c, next) => {
     const header = c.req.header("authorization") ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-    if (!env.CRON_SECRET || token !== env.CRON_SECRET) {
+    c.header("cache-control", "no-store");
+    // Digests are equal length whatever the inputs, so the comparison leaks no secret length.
+    const matches =
+      !!env.CRON_SECRET && !!token && timingSafeEqual(digest(token), digest(env.CRON_SECRET));
+    if (!matches) {
       return c.json({ error: "unauthorized" }, 401);
     }
     await next();
@@ -70,4 +78,8 @@ export function createApp() {
   });
 
   return app;
+}
+
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value).digest();
 }

@@ -2,28 +2,14 @@
 
 import { and, db, eq, inArray, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { isUuid, LIMITS, name, optionalText, uuid } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logAudit } from "~/lib/audit";
 import { statusPageSlug } from "~/lib/resolve-entity";
-import { getCurrentWorkspace } from "~/lib/workspace";
+import { requireEditor } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
-
-async function requireEditor() {
-  const ws = await getCurrentWorkspace();
-  if (ws.role === "viewer") throw new Error("forbidden: editor role required");
-  return ws;
-}
-
-async function assertPageInWorkspace(pageId: string, workspaceId: string) {
-  const [row] = await db()
-    .select({ id: schema.statusPages.id })
-    .from(schema.statusPages)
-    .where(and(eq(schema.statusPages.id, pageId), eq(schema.statusPages.workspaceId, workspaceId)))
-    .limit(1);
-  if (!row) throw new Error("status page not found");
-}
 
 // ---------- Tree update (the openstatus pattern) ----------
 //
@@ -39,47 +25,65 @@ async function assertPageInWorkspace(pageId: string, workspaceId: string) {
 
 const componentSchema = z.object({
   // Optional db id; presence (and existence in DB) decides UPDATE vs INSERT.
-  id: z.string().optional(),
+  id: z.string().max(LIMITS.clientId).optional(),
   type: z.enum(["monitor", "static"]),
-  monitorId: z.string().uuid().nullable(),
-  name: z.string().min(1).max(200),
-  description: z.string().max(2000).nullable(),
+  monitorId: uuid.nullable(),
+  name: name(),
+  description: optionalText(LIMITS.description),
   staticStatus: z.enum(["up", "down", "degraded", "unknown"]).nullable(),
   surface: z.enum(["status", "metrics", "both"]).default("status"),
 });
 
 const groupSchema = z.object({
-  id: z.string().optional(),
+  id: z.string().max(LIMITS.clientId).optional(),
   // Client-assigned stable handle so components can reference their group
   // before it's been written to the DB.
-  clientGroupId: z.string(),
-  name: z.string().min(1).max(200),
+  clientGroupId: z.string().min(1).max(LIMITS.clientId),
+  name: name(),
   defaultOpen: z.boolean().default(true),
-  components: z.array(componentSchema),
+  components: z.array(componentSchema).max(LIMITS.treeListItems),
 });
 
-const treeSchema = z.object({
-  ungrouped: z.array(componentSchema),
-  groups: z.array(groupSchema),
-});
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const treeSchema = z
+  .object({
+    ungrouped: z.array(componentSchema).max(LIMITS.treeListItems),
+    groups: z.array(groupSchema).max(LIMITS.treeGroups),
+  })
+  .superRefine((tree, ctx) => {
+    const total = tree.groups.reduce((n, g) => n + g.components.length, tree.ungrouped.length);
+    if (total > LIMITS.treeComponents) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `A page can hold at most ${LIMITS.treeComponents} components`,
+      });
+    }
+  });
 
 export async function updatePageComponentsTree(pageId: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await statusPageSlug(pageId);
-  await assertPageInWorkspace(pageId, ws.workspaceId);
+  const addr = await statusPageSlug(pageId, ws.workspaceId);
 
   const raw = formData.get("tree");
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(typeof raw === "string" ? raw : "");
   } catch {
-    throw new Error("invalid tree payload");
+    redirect(
+      withToastRedirect(`/status-pages/${addr}/components`, "Invalid form payload", "error"),
+    );
   }
   const tree = parseOrFlash(treeSchema, parsedJson, `/status-pages/${addr}/components`);
 
   await db().transaction(async (tx) => {
+    const [page] = await tx
+      .select({ id: schema.statusPages.id })
+      .from(schema.statusPages)
+      .where(
+        and(eq(schema.statusPages.id, pageId), eq(schema.statusPages.workspaceId, ws.workspaceId)),
+      )
+      .limit(1);
+    if (!page) notFound();
+
     const existingComponents = await tx
       .select({
         id: schema.pageComponents.id,
@@ -104,13 +108,34 @@ export async function updatePageComponentsTree(pageId: string, formData: FormDat
     const allTreeComponents = [...tree.ungrouped, ...tree.groups.flatMap((g) => g.components)];
     const keptComponentIds = new Set<string>();
     for (const c of allTreeComponents) {
-      if (c.id && UUID_RE.test(c.id) && existingComponentIds.has(c.id)) {
+      if (c.id && isUuid(c.id) && existingComponentIds.has(c.id)) {
         keptComponentIds.add(c.id);
       }
     }
+
+    const newMonitorIds = [
+      ...new Set(
+        allTreeComponents
+          .filter((c) => c.type === "monitor" && !(c.id && keptComponentIds.has(c.id)))
+          .map((c) => c.monitorId)
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    if (newMonitorIds.length > 0) {
+      const owned = await tx
+        .select({ id: schema.monitors.id })
+        .from(schema.monitors)
+        .where(
+          and(
+            inArray(schema.monitors.id, newMonitorIds),
+            eq(schema.monitors.workspaceId, ws.workspaceId),
+          ),
+        );
+      if (owned.length !== newMonitorIds.length) throw new Error("monitor not in workspace");
+    }
     const keptGroupIds = new Set<string>();
     for (const g of tree.groups) {
-      if (g.id && UUID_RE.test(g.id) && existingGroupIds.has(g.id)) {
+      if (g.id && isUuid(g.id) && existingGroupIds.has(g.id)) {
         keptGroupIds.add(g.id);
       }
     }
@@ -135,7 +160,7 @@ export async function updatePageComponentsTree(pageId: string, formData: FormDat
     const clientGroupIdToDbId = new Map<string, string>();
     for (let i = 0; i < tree.groups.length; i++) {
       const g = tree.groups[i]!;
-      const isExisting = g.id && UUID_RE.test(g.id) && keptGroupIds.has(g.id);
+      const isExisting = g.id && keptGroupIds.has(g.id);
       if (isExisting) {
         await tx
           .update(schema.pageComponentGroups)
@@ -196,7 +221,7 @@ export async function updatePageComponentsTree(pageId: string, formData: FormDat
       if (c.type === "monitor" && !c.monitorId) {
         throw new Error("monitor component requires monitor_id");
       }
-      const isExisting = c.id && UUID_RE.test(c.id) && keptComponentIds.has(c.id);
+      const isExisting = c.id && keptComponentIds.has(c.id);
       if (isExisting) {
         await tx
           .update(schema.pageComponents)
@@ -213,19 +238,6 @@ export async function updatePageComponentsTree(pageId: string, formData: FormDat
           })
           .where(eq(schema.pageComponents.id, c.id!));
       } else {
-        if (c.type === "monitor" && c.monitorId) {
-          const [m] = await tx
-            .select({ id: schema.monitors.id })
-            .from(schema.monitors)
-            .where(
-              and(
-                eq(schema.monitors.id, c.monitorId),
-                eq(schema.monitors.workspaceId, ws.workspaceId),
-              ),
-            )
-            .limit(1);
-          if (!m) throw new Error("monitor not in workspace");
-        }
         await tx.insert(schema.pageComponents).values({
           statusPageId: pageId,
           workspaceId: ws.workspaceId,
@@ -244,6 +256,8 @@ export async function updatePageComponentsTree(pageId: string, formData: FormDat
   });
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "page_components.updated",
     targetType: "user",
     targetId: pageId,

@@ -1,3 +1,14 @@
+# Local development stack. The secrets below are published defaults and every
+# port is bound to loopback; never expose this file as-is. For a real host layer
+# docker-compose.prod.yml on top, which requires each secret and drops the
+# datastore ports.
+
+x-dev-secrets:
+  auth: &dev-auth-secret ${AUTH_SECRET:-local-dev-only-auth-secret-not-for-production}
+  probe-api-key: &dev-probe-api-key ${PROBE_API_KEY:-local-dev-only-probe-api-key-not-for-production}
+  cron: &dev-cron-secret ${CRON_SECRET:-local-dev-only-cron-secret-not-for-production}
+  page-unlock: &dev-page-unlock-secret ${PAGE_UNLOCK_SECRET:-local-dev-only-page-unlock-secret-not-for-production}
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -8,7 +19,7 @@ services:
       POSTGRES_PASSWORD: openmonitor
       POSTGRES_DB: open_monitor
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -28,7 +39,7 @@ services:
     environment:
       CLICKHOUSE_SKIP_USER_SETUP: "1"
     ports:
-      - "5435:8123"
+      - "127.0.0.1:5435:8123"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
     ulimits:
@@ -71,7 +82,7 @@ services:
       CLICKHOUSE_URL: http://clickhouse:8123
       CONNECTION_NAME: OpenMonitor
     ports:
-      - "5436:3488"
+      - "127.0.0.1:5436:3488"
     depends_on:
       clickhouse:
         condition: service_healthy
@@ -90,7 +101,7 @@ services:
     # Published so `bun run dev` on the host reaches it too, the same way it
     # reaches Postgres on 5433.
     ports:
-      - "5434:80"
+      - "127.0.0.1:5434:80"
     depends_on:
       postgres:
         condition: service_healthy
@@ -159,8 +170,9 @@ services:
       DATABASE_URL: postgres://openmonitor:openmonitor@postgres:5432/open_monitor
       NEON_WS_PROXY: wsproxy:80
       CLICKHOUSE_URL: http://clickhouse:8123
-      PROBE_API_KEY: ${PROBE_API_KEY:-change-me-probe-key}
-      CRON_SECRET: ${CRON_SECRET:-change-me-cron-secret-32-chars-min}
+      PROBE_API_KEY: *dev-probe-api-key
+      CRON_SECRET: *dev-cron-secret
+      PAGE_UNLOCK_SECRET: *dev-page-unlock-secret
       # Serves <workspace>.$STATUS_PAGE_ROOT_DOMAIN. Unset it for a
       # single-tenant self-host, which has no wildcard DNS to match.
       STATUS_PAGE_ROOT_DOMAIN: ${STATUS_PAGE_ROOT_DOMAIN-openmonitor.app}
@@ -176,7 +188,7 @@ services:
       migrate:
         condition: service_completed_successfully
     ports:
-      - "5002:5002"
+      - "127.0.0.1:5002:5002"
 
   notifier:
     build:
@@ -193,12 +205,12 @@ services:
       # Container deployment: this process paces itself. Set to "off" and drive
       # /cron/drain + /cron/sweep externally when running serverless.
       NOTIFIER_POLL: "${NOTIFIER_POLL:-on}"
-      CRON_SECRET: ${CRON_SECRET:-change-me-cron-secret-32-chars-min}
+      CRON_SECRET: *dev-cron-secret
       POLL_INTERVAL_MS: "5000"
       HEARTBEAT_SWEEP_MS: "${HEARTBEAT_SWEEP_MS:-30000}"
       LOCATION_SILENT_GRACE_SECONDS: "${LOCATION_SILENT_GRACE_SECONDS:-60}"
     ports:
-      - "5004:5004"
+      - "127.0.0.1:5004:5004"
     depends_on:
       postgres:
         condition: service_healthy
@@ -219,12 +231,15 @@ services:
       DATABASE_URL: postgres://openmonitor:openmonitor@postgres:5432/open_monitor
       NEON_WS_PROXY: wsproxy:80
       CLICKHOUSE_URL: http://clickhouse:8123
-      # Who may manage shared probe locations. Empty means nobody.
+      # Who may manage shared probe locations and open Settings → System.
+      # Empty means nobody.
       OPERATOR_EMAILS: ${OPERATOR_EMAILS-admin@openmonitor.local}
-      AUTH_SECRET: ${AUTH_SECRET:-change-me-to-a-32-byte-random-secret}
+      AUTH_SECRET: *dev-auth-secret
       AUTH_URL: http://localhost:5001
       API_URL: http://api:5002
-      PROBE_API_KEY: ${PROBE_API_KEY:-change-me-probe-key}
+      # Same value as api: custom domains under it are refused at save time.
+      STATUS_PAGE_ROOT_DOMAIN: ${STATUS_PAGE_ROOT_DOMAIN-openmonitor.app}
+      PROBE_API_KEY: *dev-probe-api-key
       NODE_ENV: production
     depends_on:
       postgres:
@@ -238,7 +253,7 @@ services:
       migrate:
         condition: service_completed_successfully
     ports:
-      - "5001:5001"
+      - "127.0.0.1:5001:5001"
 
   status-page:
     build:
@@ -256,7 +271,7 @@ services:
       api:
         condition: service_started
     ports:
-      - "5003:5003"
+      - "127.0.0.1:5003:5003"
 
   # Marketing site. Deliberately has no DATABASE_URL, no CLICKHOUSE_URL and no
   # dependency on the api — it is static pages plus outbound links, so it stays
@@ -272,7 +287,7 @@ services:
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:5001}
       NEXT_PUBLIC_STATUS_PAGE_URL: ${NEXT_PUBLIC_STATUS_PAGE_URL:-http://localhost:5003}
     ports:
-      - "5005:5005"
+      - "127.0.0.1:5005:5005"
 
   checker:
     build:
@@ -284,6 +299,8 @@ services:
       API_URL: http://api:5002
       PROBE_TOKEN: ${PROBE_TOKEN:-omp_dev_local_change_me}
       CHECKER_DEFAULT_TIMEOUT_MS: "10000"
+      # Dev stack only: lets probes reach localhost and compose service names.
+      CHECKER_ALLOW_PRIVATE_TARGETS: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -312,6 +329,8 @@ services:
       API_URL: http://api:5002
       PROBE_TOKEN: omp_dev_eu_west_change_me
       CHECKER_DEFAULT_TIMEOUT_MS: "10000"
+      # Dev stack only: lets probes reach localhost and compose service names.
+      CHECKER_ALLOW_PRIVATE_TARGETS: "true"
     depends_on:
       api:
         condition: service_started
@@ -334,6 +353,8 @@ services:
       API_URL: http://api:5002
       PROBE_TOKEN: omp_dev_us_east_change_me
       CHECKER_DEFAULT_TIMEOUT_MS: "10000"
+      # Dev stack only: lets probes reach localhost and compose service names.
+      CHECKER_ALLOW_PRIVATE_TARGETS: "true"
     depends_on:
       api:
         condition: service_started
@@ -356,6 +377,8 @@ services:
       API_URL: http://api:5002
       PROBE_TOKEN: omp_dev_ap_south_change_me
       CHECKER_DEFAULT_TIMEOUT_MS: "10000"
+      # Dev stack only: lets probes reach localhost and compose service names.
+      CHECKER_ALLOW_PRIVATE_TARGETS: "true"
     depends_on:
       api:
         condition: service_started
@@ -378,6 +401,8 @@ services:
       API_URL: http://api:5002
       PROBE_TOKEN: omp_dev_sa_east_change_me
       CHECKER_DEFAULT_TIMEOUT_MS: "10000"
+      # Dev stack only: lets probes reach localhost and compose service names.
+      CHECKER_ALLOW_PRIVATE_TARGETS: "true"
     depends_on:
       api:
         condition: service_started

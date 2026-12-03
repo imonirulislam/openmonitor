@@ -1,5 +1,6 @@
 "use client";
 
+import { safeHttpUrl } from "@openmonitor/validators";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ExternalLinkIcon } from "lucide-react";
 import Link from "next/link";
@@ -31,13 +32,15 @@ const columns: ColumnDef<StatusPageRow>[] = [
     accessorKey: "logoUrl",
     header: "Favicon",
     enableSorting: false,
-    cell: ({ row }) =>
-      row.original.logoUrl ? (
+    cell: ({ row }) => {
+      const src = safeHttpUrl(row.original.logoUrl);
+      return src ? (
         // biome-ignore lint/performance/noImgElement: small admin-only avatar
-        <img src={row.original.logoUrl} alt="" className="size-5 rounded" />
+        <img src={src} alt="" className="size-5 rounded" />
       ) : (
         <span className="text-muted-foreground text-xs">—</span>
-      ),
+      );
+    },
   },
   {
     accessorKey: "slug",

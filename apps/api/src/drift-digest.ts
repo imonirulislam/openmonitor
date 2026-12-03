@@ -10,12 +10,37 @@
  * to whoever already subscribes to them. Nothing new is needed downstream.
  */
 import { driftSamples } from "@openmonitor/clickhouse";
-import { DRIFT_DIGEST_TASK, db, eq, getTaskRun, runTracked, schema } from "@openmonitor/db";
+import { DRIFT_DIGEST_TASK, db, eq, runTracked, schema, sql } from "@openmonitor/db";
 import { findDrift } from "@openmonitor/diagnostics";
 
 const WINDOW_DAYS = 7;
 const AGO_DAYS = 28;
-const EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Take this week's run, or learn that someone else has it.
+ *
+ * One statement, so two overlapping calls cannot both read "a week has passed"
+ * and each send every workspace its digest. It also wins when no row exists yet.
+ */
+async function claimWeeklyRun(conn: ReturnType<typeof db>): Promise<boolean> {
+  const now = new Date();
+  const claimed = await conn
+    .insert(schema.scheduledTaskRuns)
+    .values({
+      name: DRIFT_DIGEST_TASK,
+      lastRunAt: now,
+      lastStatus: "ok",
+      lastDurationMs: 0,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: schema.scheduledTaskRuns.name,
+      set: { lastRunAt: now, updatedAt: now },
+      setWhere: sql`${schema.scheduledTaskRuns.lastRunAt} < now() - make_interval(days => ${WINDOW_DAYS})`,
+    })
+    .returning({ name: schema.scheduledTaskRuns.name });
+  return claimed.length > 0;
+}
 
 export type DriftDigestResult = {
   workspaces: number;
@@ -26,10 +51,7 @@ export type DriftDigestResult = {
 /** Runs at most weekly however often it's called, so a daily cron is fine. */
 export async function runDriftDigest(force = false): Promise<DriftDigestResult | "skipped"> {
   const conn = db();
-  if (!force) {
-    const last = await getTaskRun(conn, DRIFT_DIGEST_TASK);
-    if (last && Date.now() - last.lastRunAt.getTime() < EVERY_MS) return "skipped";
-  }
+  if (!force && !(await claimWeeklyRun(conn))) return "skipped";
 
   const result: DriftDigestResult = { workspaces: 0, digests: 0, monitors: 0 };
   await runTracked(conn, DRIFT_DIGEST_TASK, async () => {

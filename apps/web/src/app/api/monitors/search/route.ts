@@ -1,9 +1,8 @@
 import { and, asc, db, eq, ilike, schema, sql } from "@openmonitor/db";
+import { escapeLike, pagination, searchQuery, uuid } from "@openmonitor/validators";
 import { type NextRequest, NextResponse } from "next/server";
-import { getCurrentWorkspaceId } from "~/lib/workspace";
-
-const MAX_LIMIT = 50;
-const DEFAULT_LIMIT = 25;
+import { z } from "zod";
+import { getCurrentWorkspaceOrNull } from "~/lib/workspace";
 
 const statusPriority = sql`CASE ${schema.monitors.currentStatus}
   WHEN 'down' THEN 0
@@ -12,20 +11,30 @@ const statusPriority = sql`CASE ${schema.monitors.currentStatus}
   ELSE 3
 END`;
 
+const querySchema = z.object({
+  q: searchQuery,
+  statusPageId: z.preprocess((v) => v || undefined, uuid.optional()),
+  ...pagination,
+});
+
 export async function GET(req: NextRequest) {
-  const workspaceId = await getCurrentWorkspaceId();
-  const url = new URL(req.url);
-  const q = url.searchParams.get("q")?.trim() ?? "";
-  const statusPageId = url.searchParams.get("statusPageId") || null;
-  const offset = Math.max(0, Number(url.searchParams.get("offset") ?? "0") | 0);
-  const limit = Math.min(
-    MAX_LIMIT,
-    Math.max(1, Number(url.searchParams.get("limit") ?? String(DEFAULT_LIMIT)) | 0),
-  );
+  const ws = await getCurrentWorkspaceOrNull();
+  if (!ws) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const { workspaceId } = ws;
+
+  const params = new URL(req.url).searchParams;
+  const parsed = querySchema.safeParse({
+    q: params.get("q"),
+    statusPageId: params.get("statusPageId"),
+    offset: params.get("offset"),
+    limit: params.get("limit"),
+  });
+  if (!parsed.success) return NextResponse.json({ error: "invalid query" }, { status: 400 });
+  const { q, statusPageId, offset, limit } = parsed.data;
 
   const conn = db();
   const conditions = [eq(schema.monitors.workspaceId, workspaceId)];
-  if (q) conditions.push(ilike(schema.monitors.name, `%${q}%`));
+  if (q) conditions.push(ilike(schema.monitors.name, `%${escapeLike(q)}%`));
 
   const select = {
     id: schema.monitors.id,
@@ -38,7 +47,13 @@ export async function GET(req: NextRequest) {
         .select(select)
         .from(schema.monitors)
         .innerJoin(schema.pageComponents, eq(schema.pageComponents.monitorId, schema.monitors.id))
-        .where(and(...conditions, eq(schema.pageComponents.statusPageId, statusPageId)))
+        .where(
+          and(
+            ...conditions,
+            eq(schema.pageComponents.statusPageId, statusPageId),
+            eq(schema.pageComponents.workspaceId, workspaceId),
+          ),
+        )
         .orderBy(statusPriority, asc(schema.monitors.name))
         .limit(limit + 1)
         .offset(offset)

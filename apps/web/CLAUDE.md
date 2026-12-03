@@ -23,12 +23,19 @@ actions.
 
 ## Roles
 
-- `admin` — everything, including user management (TODO)
+- `admin` — everything, including member and workspace management
 - `editor` — create/edit/delete monitors, incidents, maintenance, channels
 - `viewer` — read-only
 
-`requireEditor()` blocks viewers. Don't add a separate `requireAdmin()` guard until we have
-admin-only screens — for now there are none.
+These are per-workspace roles, re-read from `workspace_members` by the guards in
+`~/lib/workspace`. Never read `session.user.role` or `session.user.workspaceId` outside that
+file — `workspace-scope.test.ts` fails on it.
+
+- `requireEditor()` blocks viewers.
+- `requireAdmin()` gates member and workspace management. Audit logs are admin-only.
+- Settings → System and account deactivation are operator-only (`isOperator()` in
+  `~/lib/operator`), not a workspace role.
+- `logAudit` does not read the session: pass `workspaceId` and `actor` from the guard's result.
 
 ## UI
 

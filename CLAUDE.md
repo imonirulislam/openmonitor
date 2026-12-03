@@ -48,7 +48,7 @@ Slack-only notifications, Postgres single-tenant.
 | `apps/notifier` | Hono worker | Drains `events` outbox, dispatches Slack messages, retries with backoff. Self-paced loop or cron-driven via `/cron/*` — see its CLAUDE.md |
 | `apps/checker` | Go (stdlib) | Pulls monitor list from API, runs HTTP probes, posts results back |
 
-## The nine packages
+## The ten packages
 
 | Package | Purpose |
 |---|---|
@@ -60,6 +60,7 @@ Slack-only notifications, Postgres single-tenant.
 | `@openmonitor/ui` | Shared status badges, uptime bar, severity badge. Used by both Next.js apps. |
 | `@openmonitor/regions` | Region code → city, flag, continent, provider. Static catalogue with a per-deployment fallback. |
 | `@openmonitor/diagnostics` | Probe facts → a plain-language verdict: where an outage is failing, whether a slowdown is unusual for the hour, what changed first. Pure functions, no I/O — the queries live in `clickhouse`. |
+| `@openmonitor/validators` | Shared input caps and syntax rules: `LIMITS`, Zod helpers, and the matching checks for output sinks. Zod only, so client components, middleware and every app can import it. |
 | `@openmonitor/tsconfig` | Three tsconfig presets: base, node, nextjs. |
 
 ## Cross-cutting rules
@@ -106,6 +107,12 @@ and that's what made moving it expensive.
 User input (forms, API request bodies) is validated with Zod. Once it crosses the boundary
 into a server action or route handler, treat it as trusted. Don't sprinkle defensive checks
 through internal code.
+
+The rules come from `@openmonitor/validators`, not from a local `z.string()`: one cap per
+field, shared by the schema and the form's `maxLength`. Tenants are untrusted (anyone can
+sign up and is an admin of their workspace), and rows stored before a rule existed are
+returned as they are, so a value that reaches an `href`, a `<style>`, Slack mrkdwn or an
+outbound request is checked again at that sink with the same package.
 
 ### 6. Server-only modules
 

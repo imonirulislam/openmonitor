@@ -14,6 +14,7 @@ import {
   SectionHeader,
   SectionTitle,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { ChannelsTable } from "~/components/channels-table";
 import { CheckboxPicker } from "~/components/checkbox-picker";
 import { createSlackChannel, deleteChannel, updateChannel } from "~/lib/actions/channels";
@@ -67,7 +68,13 @@ export default async function ChannelsPage() {
         <FormCardContent className="grid gap-4 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="name">Name</Label>
-            <Input id="name" name="name" required placeholder="#ops-alerts" />
+            <Input
+              id="name"
+              name="name"
+              required
+              maxLength={LIMITS.name}
+              placeholder="#ops-alerts"
+            />
             <p className="text-muted-foreground text-xs">Shown in the channel list.</p>
           </div>
           <div className="flex flex-col gap-1.5">
@@ -77,6 +84,7 @@ export default async function ChannelsPage() {
               name="webhookUrl"
               type="url"
               required
+              maxLength={LIMITS.slackWebhookUrl}
               placeholder="https://hooks.slack.com/services/..."
             />
             <p className="text-muted-foreground text-xs">

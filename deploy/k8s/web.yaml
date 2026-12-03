@@ -21,6 +21,12 @@ spec:
             - { name: API_URL, value: "http://api.open-monitor.svc.cluster.local" }
             # TODO: set to your public origin (https://status-admin.example.com)
             - { name: AUTH_URL, value: "https://status-admin.example.com" }
+            # TODO: your public status-page and API origins. With AUTH_URL these
+            # are the hosts a tenant may not claim as a custom domain.
+            - { name: NEXT_PUBLIC_STATUS_PAGE_URL, value: "https://status.example.com" }
+            - { name: NEXT_PUBLIC_API_URL, value: "https://status-api.example.com" }
+            # Only when pages are served at <slug>.<root>; same value on api.
+            # - { name: STATUS_PAGE_ROOT_DOMAIN, value: "status.example.com" }
           envFrom:
             - secretRef: { name: open-monitor-secrets }
           readinessProbe:

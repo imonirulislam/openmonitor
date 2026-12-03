@@ -34,6 +34,17 @@ declare module "next-auth/jwt" {
 // Reference JWT so TS retains the import for the augmentation to attach to.
 export type EdgeJWT = JWT;
 
+/** Exact segments: a bare prefix would also open /loginfoo or /invitex. */
+export function isPublicPath(path: string): boolean {
+  return (
+    path === "/login" ||
+    // /signup 404s itself when SIGNUPS_ENABLED is off.
+    path === "/signup" ||
+    path.startsWith("/invite/") ||
+    path.startsWith("/api/auth/")
+  );
+}
+
 /**
  * Edge-safe Auth.js config.
  *
@@ -65,16 +76,8 @@ export const edgeAuthConfig: NextAuthConfig = {
       return session;
     },
     authorized({ auth, request }) {
-      const isLoggedIn = !!auth?.user;
-      const path = request.nextUrl.pathname;
-      // /signup 404s itself when SIGNUPS_ENABLED is off.
-      const isPublic =
-        path.startsWith("/login") ||
-        path.startsWith("/api/auth") ||
-        path.startsWith("/invite") ||
-        path.startsWith("/signup");
-      if (isPublic) return true;
-      return isLoggedIn;
+      if (isPublicPath(request.nextUrl.pathname)) return true;
+      return !!auth?.user;
     },
   },
 };

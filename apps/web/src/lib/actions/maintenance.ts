@@ -2,27 +2,38 @@
 
 import { and, db, eq, inArray, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import {
+  dateRange,
+  isUuid,
+  LIMITS,
+  optionalText,
+  recurrenceRule,
+  title,
+  uuidList,
+} from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { requireEditor } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
-const maintenanceSchema = z.object({
-  title: z.string().min(1).max(300),
-  description: z.string().max(5000).optional(),
-  startsAt: z.string().datetime(),
-  endsAt: z.string().datetime(),
-  monitorIds: z.array(z.string().uuid()).default([]),
-  // Optional iCal RRULE. The form lets editors pick "Weekly"/"Monthly" presets
-  // (which we expand into RRULE strings client-side) or paste a raw rule.
-  recurrenceRule: z.string().max(500).optional(),
-  recurrenceUntil: z.string().datetime().optional(),
-});
+// The public status API expands the rule on every request and rrule walks from
+// startsAt, so the rule shape and the past bound are what keep that walk short.
+const maintenanceSchema = z
+  .object({
+    title: title(),
+    description: optionalText(LIMITS.longText),
+    startsAt: z.string().datetime(),
+    endsAt: z.string().datetime(),
+    monitorIds: uuidList().default([]),
+    recurrenceRule: recurrenceRule().optional(),
+    recurrenceUntil: z.string().datetime().optional(),
+  })
+  .superRefine(dateRange({ maxPastDays: 365, maxFutureDays: 730 }));
 
 export async function createMaintenance(formData: FormData) {
   const ws = await requireEditor();
-  const monitorIds = formData.getAll("monitorIds").map(String);
+  const monitorIds = formData.getAll("monitorIds").map(String).filter(Boolean);
   const rrule = (formData.get("recurrenceRule") as string | null)?.trim();
   const ruleUntil = (formData.get("recurrenceUntil") as string | null)?.trim();
   const parsed = parseOrFlash(
@@ -60,7 +71,7 @@ export async function createMaintenance(formData: FormData) {
       .values({
         workspaceId: ws.workspaceId,
         title: parsed.title,
-        description: parsed.description ?? null,
+        description: parsed.description,
         startsAt: new Date(parsed.startsAt),
         endsAt: new Date(parsed.endsAt),
         recurrenceRule: parsed.recurrenceRule ?? null,
@@ -96,7 +107,7 @@ export async function createMaintenance(formData: FormData) {
         maintenance: {
           id: m.id,
           title: parsed.title,
-          description: parsed.description ?? null,
+          description: parsed.description,
         },
         monitorIds: parsed.monitorIds,
         monitorNames,
@@ -113,6 +124,7 @@ export async function createMaintenance(formData: FormData) {
 /** Cancel an upcoming or in-progress maintenance window. */
 export async function cancelMaintenance(id: string) {
   const ws = await requireEditor();
+  if (!isUuid(id)) notFound();
   await db()
     .update(schema.maintenances)
     .set({ status: "cancelled", updatedAt: new Date() })
@@ -125,6 +137,7 @@ export async function cancelMaintenance(id: string) {
 
 export async function deleteMaintenance(id: string) {
   const ws = await requireEditor();
+  if (!isUuid(id)) notFound();
   await db()
     .delete(schema.maintenances)
     .where(

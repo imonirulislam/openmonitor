@@ -6,6 +6,7 @@ FROM base AS deps
 COPY package.json bun.lock* bunfig.toml ./
 COPY turbo.json tsconfig.base.json ./
 COPY packages/tsconfig/package.json ./packages/tsconfig/
+COPY packages/validators/package.json ./packages/validators/
 COPY packages/db/package.json ./packages/db/
 COPY packages/clickhouse/package.json ./packages/clickhouse/
 COPY packages/diagnostics/package.json ./packages/diagnostics/

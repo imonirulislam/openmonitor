@@ -107,6 +107,10 @@ async function withTriage(
   };
 }
 
+function errorText(err: unknown): string {
+  return (err instanceof Error ? `${err.name}: ${err.message}` : String(err)).slice(0, 200);
+}
+
 // Exponential backoff in seconds, capped at 10 minutes.
 function backoffSeconds(attempts: number): number {
   return Math.min(2 ** attempts, 600);
@@ -201,15 +205,30 @@ export async function processBatch(): Promise<{ processed: number; failed: numbe
 
     for (const channel of channels) {
       if (channel.type !== "slack") continue;
-      const message = renderSlackMessage(
-        event.type as Parameters<typeof renderSlackMessage>[0],
-        enriched,
-      );
-      const res = await sendSlack(channel.config.webhookUrl, message);
-      if (!res.ok) {
+      // A throw here must not strand the rest of the claimed batch. A payload
+      // that won't render never will; a send that threw (timeout, DNS) might.
+      let message: ReturnType<typeof renderSlackMessage>;
+      try {
+        message = renderSlackMessage(
+          event.type as Parameters<typeof renderSlackMessage>[0],
+          enriched,
+        );
+      } catch (err) {
         allSucceeded = false;
-        lastError = `slack ${res.status}: ${res.body.slice(0, 200)}`;
-        if (res.retryable) anyRetryable = true;
+        lastError = `render: ${errorText(err)}`;
+        continue;
+      }
+      try {
+        const res = await sendSlack(channel.config.webhookUrl, message);
+        if (!res.ok) {
+          allSucceeded = false;
+          lastError = `slack ${res.status}: ${res.body.slice(0, 200)}`;
+          if (res.retryable) anyRetryable = true;
+        }
+      } catch (err) {
+        allSucceeded = false;
+        lastError = `slack send: ${errorText(err)}`;
+        anyRetryable = true;
       }
     }
 

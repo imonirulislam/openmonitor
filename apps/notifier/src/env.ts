@@ -10,7 +10,20 @@ const schema = z.object({
    * an open drain endpoint lets anyone force delivery attempts and burn the
    * retry budget on every pending event.
    */
-  CRON_SECRET: z.string().min(16).optional(),
+  CRON_SECRET: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z
+      .string()
+      .min(16)
+      .refine(
+        (v) =>
+          !["change-me-cron-secret-32-chars-min", "replace_with_32_byte_secret"].includes(
+            v.trim().toLowerCase(),
+          ),
+        { message: "is a published placeholder; generate a real value (deploy/gen-secrets.sh)" },
+      )
+      .optional(),
+  ),
 
   /**
    * Whether this process polls on its own.
