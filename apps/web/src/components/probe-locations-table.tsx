@@ -12,7 +12,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@openmonitor/ui";
-import { useState } from "react";
+import { useActionState, useState } from "react";
+import { ProbeTokenReveal } from "~/components/probe-token-reveal";
 import { RowActionAction, RowActions } from "~/components/row-actions";
 import {
   deleteProbeLocation,
@@ -182,6 +183,8 @@ export function ProbeLocationsTable({
   locations: ProbeLocationRow[];
   monitors: MonitorOption[];
 }) {
+  const [rotation, rotate] = useActionState(rotateProbeLocationToken, null);
+
   if (locations.length === 0) {
     return (
       <p className="text-muted-foreground text-sm">
@@ -192,6 +195,7 @@ export function ProbeLocationsTable({
 
   return (
     <TooltipProvider delayDuration={150}>
+      <ProbeTokenReveal state={rotation} />
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -240,9 +244,7 @@ export function ProbeLocationsTable({
                       <RowActionAction action={() => setProbeLocationEnabled(l.id, !l.enabled)}>
                         {l.enabled ? "Disable" : "Enable"}
                       </RowActionAction>
-                      <RowActionAction action={() => rotateProbeLocationToken(l.id)}>
-                        Rotate token
-                      </RowActionAction>
+                      <RowActionAction action={() => rotate(l.id)}>Rotate token</RowActionAction>
                       <RowActionAction destructive action={() => deleteProbeLocation(l.id)}>
                         Delete
                       </RowActionAction>

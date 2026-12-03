@@ -1,4 +1,5 @@
-# Run once per release to apply pending migrations.
+# Run once per release to apply pending migrations: Postgres, then the
+# ClickHouse table and the app account.
 # kubectl apply -f migrate-job.yaml --replace
 apiVersion: batch/v1
 kind: Job
@@ -8,12 +9,37 @@ metadata:
 spec:
   backoffLimit: 2
   template:
+    metadata: { labels: { app: db-migrate } }
     spec:
       restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Numeric: the image's USER is a name, which runAsNonRoot cannot verify.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
-          # Use the api image — it ships with @openmonitor/db.
-          image: REGISTRY/open-monitor-api:latest
-          command: ["node", "/app/packages/db/dist/migrate.js"]
-          envFrom:
-            - secretRef: { name: open-monitor-secrets }
+          # The api image carries packages/db, packages/clickhouse and tsx.
+          image: REGISTRY/open-monitor-api:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          workingDir: /repo
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              cd /repo/packages/db && /repo/node_modules/.bin/tsx src/migrate.ts
+              cd /repo/packages/clickhouse && /repo/node_modules/.bin/tsx src/migrate.ts
+          env:
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: DATABASE_URL } } }
+            - { name: CLICKHOUSE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_URL } } }
+            - { name: CLICKHOUSE_USER, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_USER } } }
+            - { name: CLICKHOUSE_PASSWORD, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_PASSWORD } } }
+            # The only pod with the ClickHouse admin account. It creates
+            # CLICKHOUSE_USER with SELECT and INSERT on monitor_runs.
+            - { name: CLICKHOUSE_ADMIN_USER, valueFrom: { secretKeyRef: { name: open-monitor-migrate-secrets, key: CLICKHOUSE_ADMIN_USER } } }
+            - { name: CLICKHOUSE_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: open-monitor-migrate-secrets, key: CLICKHOUSE_ADMIN_PASSWORD } } }

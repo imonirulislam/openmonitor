@@ -1,5 +1,5 @@
 export type { SlackSendResult } from "./slack";
-export { sendSlack } from "./slack";
+export { isSlackWebhookUrl, sendSlack } from "./slack";
 export type {
   IncidentPayload,
   LocationSilencePayload,
@@ -9,4 +9,4 @@ export type {
   SlackBlock,
   SlackMessage,
 } from "./templates";
-export { renderSlackMessage } from "./templates";
+export { clipMrkdwn, escapeMrkdwn, renderSlackMessage, slackLink } from "./templates";

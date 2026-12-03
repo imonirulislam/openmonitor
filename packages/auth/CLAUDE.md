@@ -13,6 +13,21 @@ Auth.js v5 (NextAuth) with the Drizzle adapter. Used by `apps/web` (admin).
   When SSO providers are enabled, `allowDangerousEmailAccountLinking: true` links by email so
   a Credentials user can sign in via Google/JumpCloud later without creating a duplicate.
 
+## Sessions and cookies
+
+- JWT, 7-day rolling `maxAge`. A JWT can't be recalled, so revocation is a database check:
+  `requireLiveSession()` in `apps/web/src/lib/workspace.ts` refuses an inactive user or a token
+  whose `authTime` is older than `users.sessions_valid_after`.
+- `authTime` is set in the `jwt` callback only when `user` is present (a real sign-in). Never set
+  it on `trigger === "update"`, and never compare `iat`: Auth.js re-issues the token on every
+  session read, so `iat` keeps moving.
+- To revoke, set `sessionsValidAfter: new Date()` (app clock, same one as `authTime`).
+- `secureCookies()` in `src/cookies.ts` decides Secure + `__Host-` names from the scheme of
+  `AUTH_URL`/`NEXTAUTH_URL`, or `VERCEL=1` when neither is set. Never from `NODE_ENV`: compose
+  runs production over http://localhost.
+- Over https the session and callback-url cookies are `__Host-authjs.*`, so a tenant status
+  page on a sibling subdomain can't shadow them. Don't add a `domain` to them.
+
 ## Adding a new SSO provider
 
 1. Open `src/providers.ts`. Pick the matching pattern in the commented examples (Google or JumpCloud).
@@ -25,8 +40,15 @@ Auth.js v5 (NextAuth) with the Drizzle adapter. Used by `apps/web` (admin).
 
 ## Password hashing
 
-scrypt from `node:crypto`. Hashes carry their parameters — `scrypt$N=…$salt$hash` — so the
-cost can be raised later and old hashes still verify.
+scrypt from `node:crypto`. Hashes carry their parameters, `scrypt$N=…$r=…$p=…$salt$hash`.
+
+- `hashPassword`: user accounts, N=2^15. `hashPagePassword`: status-page passwords, N=2^14,
+  because the public unlock endpoint verifies them.
+- `verifyPassword` uses the stored N/r/p and returns false outside N in [2^10, 2^17] (power of
+  two), r ≤ 16, p ≤ 4. They come from the database, so they are bounded before scrypt runs.
+- A login with a hash below the user cost is rehashed in `providers.ts` (best effort). To raise
+  the cost, change `USER_PARAMS`; `needsRehash` picks the old hashes up.
+- `packages/db/src/seed.ts` has its own copy of the hasher. Keep it in step.
 
 ## Bootstrap
 

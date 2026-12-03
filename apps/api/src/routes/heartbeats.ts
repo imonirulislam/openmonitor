@@ -3,6 +3,9 @@ import { Hono } from "hono";
 
 export const heartbeatRoutes = new Hono();
 
+const TOKEN_RE = /^[A-Za-z0-9_-]{16,80}$/;
+const MIN_WRITE_INTERVAL_MS = 5000;
+
 /**
  * Push-based heartbeat ingest. Cron jobs hit this endpoint on their normal
  * schedule (the same way they'd hit a healthcheck.io URL). Updates
@@ -18,6 +21,8 @@ heartbeatRoutes.all("/v1/heartbeats/:token", async (c) => {
     return c.json({ error: "method not allowed" }, 405);
   }
 
+  if (!TOKEN_RE.test(token)) return c.json({ error: "unknown heartbeat" }, 404);
+
   const conn = db();
   const [hb] = await conn
     .select({
@@ -25,6 +30,7 @@ heartbeatRoutes.all("/v1/heartbeats/:token", async (c) => {
       workspaceId: schema.heartbeatMonitors.workspaceId,
       enabled: schema.heartbeatMonitors.enabled,
       currentStatus: schema.heartbeatMonitors.currentStatus,
+      lastPingAt: schema.heartbeatMonitors.lastPingAt,
     })
     .from(schema.heartbeatMonitors)
     .where(eq(schema.heartbeatMonitors.token, token))
@@ -35,6 +41,15 @@ heartbeatRoutes.all("/v1/heartbeats/:token", async (c) => {
 
   const previousStatus = hb.currentStatus;
   const now = new Date();
+
+  // A ping this soon after the last one changes nothing the sweeper can see.
+  if (
+    previousStatus === "up" &&
+    hb.lastPingAt &&
+    now.getTime() - hb.lastPingAt.getTime() < MIN_WRITE_INTERVAL_MS
+  ) {
+    return c.json({ ok: true });
+  }
 
   await conn.transaction(async (tx) => {
     await tx

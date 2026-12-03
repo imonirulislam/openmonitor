@@ -148,21 +148,33 @@ DATABASE_URL="postgresql://…-pooler…?sslmode=require" \
 It prints a generated password once. Then set `OPERATOR_EMAILS` on the `web` project to that
 address, or you won't be able to manage shared probe locations.
 
+Mint a token under Settings → Probe locations, put it in `deploy/vm/.env` as `PROBE_TOKEN`
+and re-run the `up -d --build` command. The checker restarts in a loop until then; the rest
+of the stack is unaffected.
+
 Then set on the `web` and `api` Vercel projects:
 
 ```
 CLICKHOUSE_URL=https://<CLICKHOUSE_HOSTNAME>
-CLICKHOUSE_USER=…
+CLICKHOUSE_USER=…          # the app account, never CLICKHOUSE_ADMIN_*
 CLICKHOUSE_PASSWORD=…
 ```
+
+- `CLICKHOUSE_ADMIN_*` is the account the image creates: DDL and user management, used by
+  `migrate` here and by the GitHub migrate job.
+- `CLICKHOUSE_USER`/`PASSWORD` is the app account `migrate` creates: `SELECT, INSERT` on
+  `monitor_runs`. The notifier on this box and the Vercel projects use it.
+- Upgrading a box set up before the split: rename the old pair to `CLICKHOUSE_ADMIN_*` in
+  `deploy/vm/.env`, add a new `CLICKHOUSE_USER="om_app"` and password, `up -d --build`, then
+  update Vercel and the GitHub secrets. The old account stays valid until you change it.
 
 ## 7. Check it
 
 ```bash
-docker compose -f deploy/vm/docker-compose.yml ps
+docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env ps
 curl -u "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" https://<hostname>/ping     # Ok.
 curl -o /dev/null -w '%{http_code}\n' https://<hostname>/ping               # 403 without auth
-docker compose -f deploy/vm/docker-compose.yml logs checker | tail
+docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env logs checker | tail
 ```
 
 `Settings → Probe locations` should show **Last seen** ticking within one check interval.
@@ -176,13 +188,13 @@ By default it binds to loopback only — reach it over a tunnel:
 ssh -L 5436:127.0.0.1:5436 om@host   # then http://localhost:5436
 ```
 
-Sign in with the ClickHouse credentials.
+Sign in with the ClickHouse credentials — the app account to browse, the admin one to change anything.
 
 To put it on a hostname instead, point an A record at this box and drop in a vhost:
 
 ```bash
 cp deploy/vm/conf.d/chui.caddy.example deploy/vm/conf.d/chui.caddy
-docker run --rm caddy:2-alpine caddy hash-password --plaintext 'a long password'
+docker run --rm caddy:2.11.9-alpine caddy hash-password --plaintext 'a long password'
 $EDITOR deploy/vm/conf.d/chui.caddy    # set the hostname and paste the hash
 docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env up -d caddy
 ```
@@ -194,7 +206,7 @@ with no files is not an error, so Caddy starts cleanly managing only ClickHouse.
 Confirm the hostname is actually managed before looking anywhere else:
 
 ```bash
-docker compose -f deploy/vm/docker-compose.yml logs caddy | grep 'automatic TLS' | tail -1
+docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env logs caddy | grep 'automatic TLS' | tail -1
 ```
 
 That line lists every domain Caddy will get a certificate for. If the new hostname isn't in

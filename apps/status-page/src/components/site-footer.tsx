@@ -1,13 +1,15 @@
+import { safeLinkUrl } from "@openmonitor/validators";
 import { GithubIcon } from "lucide-react";
+import { publicApiOrigin } from "~/lib/runtime-env";
 import { TimeZoneLabel } from "./time-zone-label";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5002";
 const REPO_URL = process.env.NEXT_PUBLIC_REPO_URL ?? "https://github.com/imonirulislam/openmonitor";
 const MARKETING_URL = process.env.NEXT_PUBLIC_MARKETING_URL ?? "https://openmonitor.app";
 
 /**
  * One-line footer: page identity and zone on the left, links and attribution
- * on the right. Links render only when the page has them set.
+ * on the right. Links render only when the page has them set; a
+ * password-protected page has no feed, so no RSS link either.
  */
 export function SiteFooter({
   title,
@@ -15,21 +17,29 @@ export function SiteFooter({
   contactUrl,
   homepageUrl,
   showAttribution = true,
+  showFeed = true,
 }: {
   title: string;
   host?: string;
   contactUrl?: string | null;
   homepageUrl?: string | null;
   showAttribution?: boolean;
+  showFeed?: boolean;
 }) {
   // The feed route resolves the same way /v1/status does, so handing it this
   // page's host gets the right feed without adding a field to the payload.
-  const feedUrl = `${API_URL}/v1/feed.xml${host ? `?host=${encodeURIComponent(host)}` : ""}`;
+  const apiOrigin = publicApiOrigin();
+  const feedUrl = apiOrigin
+    ? `${apiOrigin}/v1/feed.xml${host ? `?host=${encodeURIComponent(host)}` : ""}`
+    : null;
+
+  const contactHref = safeLinkUrl(contactUrl);
+  const homepageHref = safeLinkUrl(homepageUrl);
 
   const links = [
-    contactUrl ? { label: "Contact", href: contactUrl } : null,
-    homepageUrl ? { label: "Homepage", href: homepageUrl } : null,
-    { label: "RSS", href: feedUrl },
+    contactHref ? { label: "Contact", href: contactHref } : null,
+    homepageHref ? { label: "Homepage", href: homepageHref } : null,
+    showFeed && feedUrl ? { label: "RSS", href: feedUrl } : null,
   ].filter((l): l is { label: string; href: string } => l !== null);
 
   return (
@@ -44,7 +54,7 @@ export function SiteFooter({
               <a
                 href={link.href}
                 className="transition-colors hover:text-foreground"
-                {...(link.label === "RSS" ? {} : { rel: "noreferrer" })}
+                {...(link.label === "RSS" ? {} : { rel: "noopener noreferrer nofollow ugc" })}
               >
                 {link.label}
               </a>

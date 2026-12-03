@@ -13,14 +13,16 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "bun test",
     "lint:types": "tsgolint --tsconfig tsconfig.json",
     "bootstrap": "tsx src/bootstrap.ts"
   },
   "dependencies": {
-    "@auth/drizzle-adapter": "^1.7.0",
+    "@auth/drizzle-adapter": "^1.11.3",
     "@openmonitor/db": "workspace:*",
-    "next-auth": "5.0.0-beta.25",
-    "zod": "^3.23.8",
+    "@openmonitor/validators": "workspace:*",
+    "next-auth": "5.0.0-beta.32",
+    "zod": "^4.6.7",
     "tsx": "^4.19.0"
   },
   "devDependencies": {

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { MonitorTabs } from "~/components/monitor-tabs";
 import { monitorIdFrom } from "~/lib/resolve-entity";
-import { getCurrentWorkspaceId } from "~/lib/workspace";
+import { canEdit, getCurrentWorkspace } from "~/lib/workspace";
 
 const STATUS_VARIANT: Record<string, "success" | "destructive" | "warning" | "default"> = {
   up: "success",
@@ -22,7 +22,7 @@ export default async function MonitorDetailLayout({
   params: Promise<{ id: string }>;
 }) {
   const { id: idOrSlug } = await params;
-  const workspaceId = await getCurrentWorkspaceId();
+  const { workspaceId, role } = await getCurrentWorkspace();
   const id = await monitorIdFrom(idOrSlug, workspaceId);
   const [monitor] = await db()
     .select()
@@ -50,7 +50,7 @@ export default async function MonitorDetailLayout({
         <p className="mt-1 font-mono text-muted-foreground text-xs">{monitor.url}</p>
       </header>
 
-      <MonitorTabs monitorId={idOrSlug} />
+      <MonitorTabs monitorId={idOrSlug} canEdit={canEdit(role)} />
       <Separator />
 
       {children}

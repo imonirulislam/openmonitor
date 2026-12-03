@@ -24,7 +24,7 @@ export async function EventsPageView({
   host?: string;
 }) {
   const cookieStore = await cookies();
-  const unlock = cookieStore.get(unlockCookieName({ workspace, page, host }))?.value;
+  const unlock = cookieStore.get(await unlockCookieName({ workspace, page, host }))?.value;
 
   let summary;
   try {

@@ -1,39 +1,35 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import { StatusPageView } from "~/components/status-page-view";
-import { api } from "~/lib/api";
+import { pageMetadata } from "~/lib/page-identity";
+import { pathSlug, requestHost } from "~/lib/request-host";
 
 export const revalidate = 30;
+
+type Params = { params: Promise<{ slug: string; pageSlug: string }> };
 
 /**
  * Two-segment public route — `/<workspace-slug>/<page-slug>`. The first
  * segment is named `slug` here (parent dir) but interpreted as a workspace
  * slug; the second is the page slug.
+ *
+ * The host goes along so the API can refuse the pair on another page's origin.
  */
-export default async function WorkspaceStatusPage({
-  params,
-}: {
-  params: Promise<{ slug: string; pageSlug: string }>;
-}) {
-  const { slug, pageSlug } = await params;
-  return <StatusPageView workspace={slug} page={pageSlug} />;
+export default async function WorkspaceStatusPage({ params }: Params) {
+  const p = await params;
+  return (
+    <StatusPageView
+      workspace={pathSlug(p.slug)}
+      page={pathSlug(p.pageSlug)}
+      host={await requestHost()}
+    />
+  );
 }
 
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<{ slug: string; pageSlug: string }>;
-}): Promise<Metadata> {
-  const { slug, pageSlug } = await params;
-  try {
-    const h = await headers();
-    const host = h.get("x-forwarded-host") ?? h.get("host") ?? undefined;
-    const summary = await api().getStatus({ workspace: slug, page: pageSlug, host });
-    return {
-      title: summary.page.name,
-      icons: summary.page.iconUrl ? { icon: summary.page.iconUrl } : undefined,
-    };
-  } catch {
-    return {};
-  }
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const p = await params;
+  return pageMetadata({
+    workspace: pathSlug(p.slug),
+    page: pathSlug(p.pageSlug),
+    host: await requestHost(),
+  });
 }

@@ -16,7 +16,7 @@ import (
 //
 // Latency-based degradation still applies: if dial succeeds within
 // DegradedAfterMs we return "up", else "degraded".
-func probeTCP(ctx context.Context, m Monitor, defaultTimeout time.Duration) ProbeOutcome {
+func probeTCP(ctx context.Context, m Monitor, defaultTimeout time.Duration, allowPrivate bool) ProbeOutcome {
 	timeout := defaultTimeout
 	if m.TimeoutMs > 0 {
 		timeout = time.Duration(m.TimeoutMs) * time.Millisecond
@@ -28,7 +28,7 @@ func probeTCP(ctx context.Context, m Monitor, defaultTimeout time.Duration) Prob
 	}
 	addr := net.JoinHostPort(m.Host, strconv.Itoa(m.Port))
 
-	dialer := net.Dialer{Timeout: timeout}
+	dialer := guardedDialer(timeout, allowPrivate)
 	start := time.Now()
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	latency := int(time.Since(start).Milliseconds())
@@ -60,6 +60,9 @@ func probeTCP(ctx context.Context, m Monitor, defaultTimeout time.Duration) Prob
 // tcpErrorMessage matches openstatus's friendlier classification (timeout vs
 // refused vs other) so users get actionable error rows.
 func tcpErrorMessage(err error, latencyMs int) string {
+	if errors.Is(err, errBlockedAddr) {
+		return errBlockedAddr.Error()
+	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return fmt.Sprintf("timeout after %d ms", latencyMs)
@@ -67,5 +70,5 @@ func tcpErrorMessage(err error, latencyMs int) string {
 	if strings.Contains(err.Error(), "connection refused") {
 		return "connection refused"
 	}
-	return err.Error()
+	return scrubDNSError(err)
 }

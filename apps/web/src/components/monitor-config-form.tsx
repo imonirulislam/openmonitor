@@ -43,6 +43,19 @@ import {
   TooltipTrigger,
   toast,
 } from "@openmonitor/ui";
+import {
+  dnsName,
+  hostPort,
+  isObviouslyPrivateHost,
+  LIMITS,
+  legacySlug,
+  name,
+  parseHostPort,
+  requestBody,
+  requestHeaders,
+  safeHttpUrl,
+  uuidList,
+} from "@openmonitor/validators";
 import { GlobeIcon, NetworkIcon, PlusIcon, ServerIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useTransition } from "react";
@@ -54,35 +67,64 @@ const HTTP_METHODS = ["GET", "POST", "HEAD", "PUT", "DELETE", "PATCH"] as const;
 // Form-level Zod. Mirrors openstatus's `form-general.tsx` schema, plus the
 // fields we need server-side that openstatus stores elsewhere (slug,
 // description, intervalSeconds, retries, degradedAfterMs, timeoutMs).
-const formSchema = z.object({
-  slug: z
-    .string()
-    .min(2)
-    .max(80)
-    .regex(/^[a-z0-9-]+$/, "lowercase letters, numbers, and dashes only"),
-  name: z.string().min(1).max(200),
-  description: z.string().max(2000).optional().default(""),
-  kind: z.enum(monitorKinds),
-  active: z.boolean(),
-  // HTTP fields
-  url: z.string().optional().default(""),
-  method: z.enum(HTTP_METHODS).optional().default("GET"),
-  headers: z.array(z.object({ key: z.string(), value: z.string() })).default([]),
-  body: z.string().optional().default(""),
-  // TCP fields (single host:port string)
-  hostPort: z.string().optional().default(""),
-  // DNS field
-  dnsHost: z.string().optional().default(""),
-  followRedirects: z.boolean().default(true),
-  // Assertions live in a discriminated array. Reuse the canonical schema so
-  // the form, server action, and DB type stay in lockstep — including
-  // jsonBody (no UI button yet but schema-supported).
-  assertions: z.array(assertionSchema).default([]),
-  // probe_locations.id values. Empty means nothing probes this monitor, which
-  // the picker warns about rather than silently accepting.
-  probeLocationIds: z.array(z.string().uuid()).default([]),
-  regionPolicy: z.enum(REGION_POLICIES).default("any"),
-});
+const formSchema = z
+  .object({
+    slug: legacySlug({ min: 2 }),
+    name: name(),
+    description: z.string().max(LIMITS.description).optional().default(""),
+    kind: z.enum(monitorKinds),
+    active: z.boolean(),
+    // HTTP fields
+    url: z.string().trim().max(LIMITS.url).optional().default(""),
+    method: z.enum(HTTP_METHODS).optional().default("GET"),
+    headers: requestHeaders().default([]),
+    body: requestBody().optional().default(""),
+    // TCP fields (single host:port string)
+    hostPort: hostPort().optional().default(""),
+    // DNS field
+    dnsHost: z.string().trim().max(LIMITS.hostname).optional().default(""),
+    followRedirects: z.boolean().default(true),
+    // Assertions live in a discriminated array. Reuse the canonical schema so
+    // the form, server action, and DB type stay in lockstep — including
+    // jsonBody (no UI button yet but schema-supported).
+    assertions: z.array(assertionSchema).max(LIMITS.assertionCount).default([]),
+    // probe_locations.id values. Empty means nothing probes this monitor, which
+    // the picker warns about rather than silently accepting.
+    probeLocationIds: uuidList(LIMITS.probeLocationIds).default([]),
+    regionPolicy: z.enum(REGION_POLICIES).default("any"),
+  })
+  .superRefine((v, ctx) => {
+    const issue = (path: string, message: string) =>
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message, path: [path] });
+    if (v.kind === "http" && safeHttpUrl(v.url) === null) {
+      issue("url", "Enter a full http:// or https:// URL without credentials");
+    } else if (v.kind === "tcp" && parseHostPort(v.hostPort) === null) {
+      issue("hostPort", "Expected host:port (e.g. example.com:443)");
+    } else if (v.kind === "dns" && !dnsName().safeParse(v.dnsHost).success) {
+      issue("dnsHost", "Enter a DNS name such as example.com");
+    }
+  });
+
+/** The host a probe would connect to, when the form holds enough to tell. */
+function targetHost(kind: MonitorKind, url: string, hostPortValue: string): string | null {
+  if (kind === "tcp") return parseHostPort(hostPortValue)?.host ?? null;
+  if (kind !== "http") return null;
+  const href = safeHttpUrl(url);
+  return href ? new URL(href).hostname : null;
+}
+
+/** Row-level errors (headers[i].key, assertions[i].target) have no message on the array field itself. */
+function firstErrorMessage(errors: unknown, depth = 0): string | null {
+  if (!errors || typeof errors !== "object" || depth > 6) return null;
+  const node = errors as Record<string, unknown>;
+  if (typeof node.message === "string" && node.message) return node.message;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "ref") continue;
+    const found = firstErrorMessage(value, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
 
 export type MonitorFormValues = z.output<typeof formSchema>;
 export type MonitorFormInput = z.input<typeof formSchema>;
@@ -155,6 +197,13 @@ export function MonitorConfigForm({
   const [pending, startTransition] = useTransition();
   const watchKind = form.watch("kind");
   const watchMethod = form.watch("method");
+  const watchHost = targetHost(watchKind, form.watch("url") ?? "", form.watch("hostPort") ?? "");
+  const watchLocationIds = form.watch("probeLocationIds") ?? [];
+  // A hint only: the checker refuses these at dial time, whatever is saved here.
+  const privateOnShared =
+    watchHost !== null &&
+    isObviouslyPrivateHost(watchHost) &&
+    probeLocations.some((l) => l.shared && watchLocationIds.includes(l.id));
   const kindLocked = mode === "edit";
 
   function onSubmit(values: MonitorFormValues) {
@@ -175,7 +224,12 @@ export function MonitorConfigForm({
   return (
     <TooltipProvider>
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col gap-6">
+        <form
+          onSubmit={form.handleSubmit(onSubmit, (errors) =>
+            toast.error(firstErrorMessage(errors) ?? "Check the highlighted fields"),
+          )}
+          className="flex flex-col gap-6"
+        >
           <FormCard>
             <FormCardHeader>
               <FormCardTitle>Monitor Configuration</FormCardTitle>
@@ -193,7 +247,7 @@ export function MonitorConfigForm({
                   <FormItem className="sm:col-span-2">
                     <FormLabel>Name</FormLabel>
                     <FormControl>
-                      <Input placeholder="Production API" {...field} />
+                      <Input placeholder="Production API" maxLength={LIMITS.name} {...field} />
                     </FormControl>
                     <FormDescription>Displayed on the status page.</FormDescription>
                     <FormMessage />
@@ -219,7 +273,11 @@ export function MonitorConfigForm({
                   <FormItem className="sm:col-span-3">
                     <FormLabel>Slug</FormLabel>
                     <FormControl>
-                      <Input placeholder="production-api" {...field} />
+                      <Input
+                        placeholder="production-api"
+                        maxLength={LIMITS.slugLegacy}
+                        {...field}
+                      />
                     </FormControl>
                     <FormDescription>
                       Used in URLs and incident affected-monitor lists. lowercase, dashes only.
@@ -235,7 +293,11 @@ export function MonitorConfigForm({
                   <FormItem className="sm:col-span-3">
                     <FormLabel>Description</FormLabel>
                     <FormControl>
-                      <Input placeholder="What this monitor checks." {...field} />
+                      <Input
+                        placeholder="What this monitor checks."
+                        maxLength={LIMITS.description}
+                        {...field}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -341,6 +403,7 @@ export function MonitorConfigForm({
                           <Input
                             placeholder="https://api.example.com/health"
                             type="url"
+                            maxLength={LIMITS.url}
                             {...field}
                           />
                         </FormControl>
@@ -362,6 +425,7 @@ export function MonitorConfigForm({
                             <div key={idx} className="grid gap-2 sm:grid-cols-5">
                               <Input
                                 placeholder="Key"
+                                maxLength={LIMITS.headerName}
                                 className="sm:col-span-2 font-mono text-xs"
                                 value={h.key}
                                 onChange={(e) => {
@@ -372,6 +436,7 @@ export function MonitorConfigForm({
                               />
                               <Input
                                 placeholder="Value"
+                                maxLength={LIMITS.headerValue}
                                 className="sm:col-span-2 font-mono text-xs"
                                 value={h.value}
                                 onChange={(e) => {
@@ -406,6 +471,7 @@ export function MonitorConfigForm({
                         size="sm"
                         variant="outline"
                         type="button"
+                        disabled={(field.value ?? []).length >= LIMITS.headerCount}
                         onClick={() =>
                           field.onChange([...(field.value ?? []), { key: "", value: "" }])
                         }
@@ -426,7 +492,12 @@ export function MonitorConfigForm({
                       <FormItem className="col-span-full">
                         <FormLabel>Body</FormLabel>
                         <FormControl>
-                          <Textarea {...field} rows={4} className="font-mono text-xs" />
+                          <Textarea
+                            {...field}
+                            rows={4}
+                            maxLength={LIMITS.requestBody}
+                            className="font-mono text-xs"
+                          />
                         </FormControl>
                         <FormDescription>Request payload.</FormDescription>
                         <FormMessage />
@@ -459,7 +530,11 @@ export function MonitorConfigForm({
                     <FormItem className="sm:col-span-2">
                       <FormLabel>Host:Port</FormLabel>
                       <FormControl>
-                        <Input placeholder="127.0.0.1:8080" {...field} />
+                        <Input
+                          placeholder="127.0.0.1:8080"
+                          maxLength={LIMITS.hostPort}
+                          {...field}
+                        />
                       </FormControl>
                       <FormMessage />
                       <FormDescription>Supports both IPv4 and IPv6 addresses.</FormDescription>
@@ -495,7 +570,7 @@ export function MonitorConfigForm({
                     <FormItem className="sm:col-span-2">
                       <FormLabel>URI</FormLabel>
                       <FormControl>
-                        <Input placeholder="example.com" {...field} />
+                        <Input placeholder="example.com" maxLength={LIMITS.hostname} {...field} />
                       </FormControl>
                       <FormMessage />
                       <FormDescription>Domain name to resolve.</FormDescription>
@@ -722,6 +797,13 @@ export function MonitorConfigForm({
                             an outage apart from a route problem.
                           </Note>
                         ) : null}
+                        {privateOnShared ? (
+                          <Note tone="warning">
+                            This target is a private or loopback address. Shared locations refuse
+                            those, so the monitor reports down from them; use one of your own
+                            private locations instead.
+                          </Note>
+                        ) : null}
                       </div>
                     </FormControl>
                     <FormMessage />
@@ -839,6 +921,7 @@ function renderAssertionRow(
       {assertion.type === "header" ? (
         <Input
           placeholder="Header key"
+          maxLength={LIMITS.assertionKey}
           value={assertion.key}
           onChange={(e) => update({ ...assertion, key: e.target.value })}
         />
@@ -848,6 +931,7 @@ function renderAssertionRow(
       {assertion.type === "jsonBody" ? (
         <Input
           placeholder="$.path.to.value"
+          maxLength={LIMITS.assertionPath}
           value={assertion.path}
           onChange={(e) => update({ ...assertion, path: e.target.value })}
         />
@@ -856,6 +940,7 @@ function renderAssertionRow(
       {/* Target input. Status uses a number input, others text. */}
       <Input
         placeholder="Target value"
+        maxLength={LIMITS.assertionTarget}
         type={assertion.type === "status" ? "number" : "text"}
         value={String(assertion.target ?? "")}
         onChange={(e) => {

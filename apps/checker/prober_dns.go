@@ -18,7 +18,7 @@ import (
 //   - resolution succeeds + any assertion fails → status="down"
 //   - resolution succeeds + all assertions pass + latency > degradedAfterMs → "degraded"
 //   - else → "up"
-func probeDNS(ctx context.Context, m Monitor, defaultTimeout time.Duration) ProbeOutcome {
+func probeDNS(ctx context.Context, m Monitor, defaultTimeout time.Duration, allowPrivate bool) ProbeOutcome {
 	timeout := defaultTimeout
 	if m.TimeoutMs > 0 {
 		timeout = time.Duration(m.TimeoutMs) * time.Millisecond
@@ -32,7 +32,7 @@ func probeDNS(ctx context.Context, m Monitor, defaultTimeout time.Duration) Prob
 	}
 
 	start := time.Now()
-	probe, err := resolveAll(probeCtx, m.Host)
+	probe, err := resolveAll(probeCtx, m.Host, allowPrivate)
 	latency := int(time.Since(start).Milliseconds())
 
 	if err != nil {
@@ -70,13 +70,28 @@ func probeDNS(ctx context.Context, m Monitor, defaultTimeout time.Duration) Prob
 // failing the whole probe — common cases like a hostname with no MX records
 // shouldn't flag the monitor as down. Resolution as a whole only fails when
 // the IP lookup itself fails.
-func resolveAll(ctx context.Context, host string) (dnsProbe, error) {
+func resolveAll(ctx context.Context, host string, allowPrivate bool) (dnsProbe, error) {
 	resolver := net.DefaultResolver
 
-	ips, err := resolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return dnsProbe{}, fmt.Errorf("lookup %s: %w", host, err)
+	name := host
+	if !allowPrivate {
+		if err := checkDNSName(host); err != nil {
+			return dnsProbe{}, err
+		}
+		// Rooted so resolv.conf search domains can't turn a public name into a cluster-local one.
+		name = strings.TrimSuffix(strings.TrimSpace(host), ".") + "."
 	}
+
+	ips, err := resolver.LookupIPAddr(ctx, name)
+	if err != nil {
+		return dnsProbe{}, fmt.Errorf("lookup %s: %s", host, scrubDNSError(err))
+	}
+	if !allowPrivate {
+		if err := checkDNSAnswers(ips); err != nil {
+			return dnsProbe{}, fmt.Errorf("%s %w", host, err)
+		}
+	}
+	host = name
 
 	var p dnsProbe
 	for _, ip := range ips {

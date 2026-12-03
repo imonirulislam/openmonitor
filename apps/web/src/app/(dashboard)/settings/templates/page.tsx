@@ -16,6 +16,7 @@ import {
   SectionTitle,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { RowActionAction, RowActions } from "~/components/row-actions";
 import {
   createIncidentTemplate,
@@ -52,7 +53,7 @@ export default async function IncidentTemplatesPage() {
           <FormCardContent>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="name">Internal name</Label>
-              <Input id="name" name="name" required maxLength={200} />
+              <Input id="name" name="name" required maxLength={LIMITS.name} />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="titleTemplate">Title</Label>
@@ -60,7 +61,7 @@ export default async function IncidentTemplatesPage() {
                 id="titleTemplate"
                 name="titleTemplate"
                 required
-                maxLength={300}
+                maxLength={LIMITS.title}
                 placeholder="Investigating elevated 5xx on the API"
               />
             </div>
@@ -71,7 +72,7 @@ export default async function IncidentTemplatesPage() {
                 name="messageTemplate"
                 required
                 rows={5}
-                maxLength={5000}
+                maxLength={LIMITS.longText}
                 placeholder="We're seeing a spike in 5xx responses from the API. Investigating now."
               />
             </div>
@@ -104,7 +105,13 @@ export default async function IncidentTemplatesPage() {
                 <FormCardContent>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor={`name-${t.id}`}>Internal name</Label>
-                    <Input id={`name-${t.id}`} name="name" defaultValue={t.name} required />
+                    <Input
+                      id={`name-${t.id}`}
+                      name="name"
+                      defaultValue={t.name}
+                      required
+                      maxLength={LIMITS.name}
+                    />
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor={`title-${t.id}`}>Title</Label>
@@ -113,6 +120,7 @@ export default async function IncidentTemplatesPage() {
                       name="titleTemplate"
                       defaultValue={t.titleTemplate}
                       required
+                      maxLength={LIMITS.title}
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
@@ -123,6 +131,7 @@ export default async function IncidentTemplatesPage() {
                       rows={4}
                       defaultValue={t.messageTemplate}
                       required
+                      maxLength={LIMITS.longText}
                     />
                   </div>
                 </FormCardContent>

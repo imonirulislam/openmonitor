@@ -13,6 +13,7 @@ import {
   Separator,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { MaintenancesTable } from "~/components/maintenances-table";
 import { MonitorMultiSelect } from "~/components/monitor-multi-select";
 import { cancelMaintenance, createMaintenance, deleteMaintenance } from "~/lib/actions/maintenance";
@@ -44,8 +45,13 @@ export default async function MaintenancePage() {
         </CardHeader>
         <CardContent>
           <form action={createMaintenance} className="flex flex-col gap-3">
-            <Input name="title" placeholder="Title" required />
-            <Textarea name="description" placeholder="Description (optional)" rows={2} />
+            <Input name="title" placeholder="Title" required maxLength={LIMITS.title} />
+            <Textarea
+              name="description"
+              placeholder="Description (optional)"
+              rows={2}
+              maxLength={LIMITS.longText}
+            />
             <div className="grid grid-cols-2 gap-3">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="startsAt">Starts at</Label>
@@ -66,6 +72,7 @@ export default async function MaintenancePage() {
                   id="recurrenceRule"
                   name="recurrenceRule"
                   placeholder="FREQ=WEEKLY;BYDAY=TU"
+                  maxLength={LIMITS.recurrenceRule}
                   className="font-mono text-xs"
                 />
               </div>

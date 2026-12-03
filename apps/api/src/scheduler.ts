@@ -22,7 +22,15 @@
  * Mirrors the SQL in `packages/db/src/retention.ts`, kept in sync by hand so the
  * standalone script stays runnable from a release container without the API.
  */
-import { affected, db, getTaskRun, RETENTION_TASK, runTracked, sql } from "@openmonitor/db";
+import {
+  affected,
+  db,
+  getTaskRun,
+  RETENTION_TASK,
+  runTracked,
+  sql,
+  sweepRateLimitAttempts,
+} from "@openmonitor/db";
 import { env } from "./env";
 
 const BATCH_SIZE = 5000;
@@ -89,7 +97,8 @@ export async function runRetentionSweep(): Promise<RetentionRunResult> {
       eventsDeleted += deleted;
       if (deleted < BATCH_SIZE) break;
     }
-    return { eventsDeleted };
+    const rateLimitRowsDeleted = await sweepRateLimitAttempts(conn);
+    return { eventsDeleted, rateLimitRowsDeleted };
   });
 
   const finishedAt = new Date();

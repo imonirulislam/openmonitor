@@ -1,7 +1,8 @@
 "use server";
 
-import { and, db, eq, inArray, nextIncidentNumber, schema } from "@openmonitor/db";
+import { and, db, eq, inArray, nextIncidentNumber, schema, sql } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { longText, title, uuidList } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -11,23 +12,25 @@ import { requireEditor } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
 const createIncidentSchema = z.object({
-  title: z.string().min(1).max(300),
+  title: title(),
   severity: z.enum(["minor", "major", "critical"]).default("minor"),
   status: z
     .enum(["investigating", "identified", "monitoring", "resolved"])
     .default("investigating"),
-  message: z.string().min(1).max(5000),
-  monitorIds: z.array(z.string().uuid()).default([]),
+  message: longText(),
+  monitorIds: uuidList().default([]),
 });
+
+const MAX_UPDATES_PER_INCIDENT = 200;
 
 const updateSchema = z.object({
   status: z.enum(["investigating", "identified", "monitoring", "resolved"]),
-  message: z.string().min(1).max(5000),
+  message: longText(),
 });
 
 export async function createIncident(formData: FormData) {
   const ws = await requireEditor();
-  const monitorIds = formData.getAll("monitorIds").map(String);
+  const monitorIds = formData.getAll("monitorIds").map(String).filter(Boolean);
   const parsed = parseOrFlash(
     createIncidentSchema,
     {
@@ -122,6 +125,8 @@ export async function createIncident(formData: FormData) {
   const addr = String(created.number);
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "incident.created",
     targetType: "incident",
     targetId: incidentId,
@@ -134,7 +139,7 @@ export async function createIncident(formData: FormData) {
 
 export async function postIncidentUpdate(incidentId: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await incidentNumber(incidentId);
+  const addr = await incidentNumber(incidentId, ws.workspaceId);
   const parsed = parseOrFlash(
     updateSchema,
     {
@@ -144,16 +149,25 @@ export async function postIncidentUpdate(incidentId: string, formData: FormData)
     `/incidents/${addr}`,
   );
 
-  await db().transaction(async (tx) => {
-    // Verify the incident lives in the current workspace.
+  const incidentTitle = await db().transaction(async (tx) => {
+    // Verify the incident lives in the current workspace. Locked so two posts can't both pass the cap.
     const [incident] = await tx
       .select()
       .from(schema.incidents)
       .where(
         and(eq(schema.incidents.id, incidentId), eq(schema.incidents.workspaceId, ws.workspaceId)),
       )
-      .limit(1);
+      .limit(1)
+      .for("update");
     if (!incident) throw new Error("incident not found in workspace");
+
+    const [posted] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.incidentUpdates)
+      .where(eq(schema.incidentUpdates.incidentId, incidentId));
+    // The one update still let through closes the incident, so a full one can't be stuck open.
+    const closes = parsed.status === "resolved" && incident.status !== "resolved";
+    if ((posted?.n ?? 0) >= MAX_UPDATES_PER_INCIDENT && !closes) return null;
 
     await tx.insert(schema.incidentUpdates).values({
       incidentId,
@@ -168,7 +182,12 @@ export async function postIncidentUpdate(incidentId: string, formData: FormData)
     };
     if (parsed.status === "resolved") updates.resolvedAt = new Date();
 
-    await tx.update(schema.incidents).set(updates).where(eq(schema.incidents.id, incidentId));
+    await tx
+      .update(schema.incidents)
+      .set(updates)
+      .where(
+        and(eq(schema.incidents.id, incidentId), eq(schema.incidents.workspaceId, ws.workspaceId)),
+      );
 
     const linkedMonitors = await tx
       .select({ id: schema.monitors.id, name: schema.monitors.name })
@@ -191,12 +210,26 @@ export async function postIncidentUpdate(incidentId: string, formData: FormData)
         message: parsed.message,
       },
     });
+    return incident.title;
   });
 
+  if (incidentTitle === null) {
+    redirect(
+      withToastRedirect(
+        `/incidents/${addr}`,
+        `This incident has reached ${MAX_UPDATES_PER_INCIDENT} updates. Resolve it and open a new one.`,
+        "error",
+      ),
+    );
+  }
+
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: parsed.status === "resolved" ? "incident.resolved" : "incident.updated",
     targetType: "incident",
     targetId: incidentId,
+    targetLabel: incidentTitle,
     metadata: { status: parsed.status },
   });
   revalidatePath(`/incidents/${addr}`);

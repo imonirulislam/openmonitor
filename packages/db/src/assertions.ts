@@ -1,3 +1,4 @@
+import { LIMITS } from "@openmonitor/validators";
 import { z } from "zod";
 
 /**
@@ -33,38 +34,39 @@ export type RecordCompare = (typeof recordCompare)[number];
 export type DnsRecord = (typeof dnsRecords)[number];
 
 const base = z.object({ version: z.literal("v1") });
+const target = z.string().max(LIMITS.assertionTarget);
 
 export const statusAssertion = base.extend({
   type: z.literal("status"),
   compare: z.enum(numberCompare),
-  target: z.number().int().positive(),
+  target: z.number().int().min(99).max(600),
 });
 
 export const headerAssertion = base.extend({
   type: z.literal("header"),
   compare: z.enum(stringCompare),
-  key: z.string().min(1),
-  target: z.string(),
+  key: z.string().min(1).max(LIMITS.assertionKey),
+  target,
 });
 
 export const textBodyAssertion = base.extend({
   type: z.literal("textBody"),
   compare: z.enum(stringCompare),
-  target: z.string(),
+  target,
 });
 
 export const jsonBodyAssertion = base.extend({
   type: z.literal("jsonBody"),
   compare: z.enum(stringCompare),
-  path: z.string().min(1),
-  target: z.string(),
+  path: z.string().min(1).max(LIMITS.assertionPath),
+  target,
 });
 
 export const recordAssertion = base.extend({
   type: z.literal("dnsRecord"),
   compare: z.enum(recordCompare),
   key: z.enum(dnsRecords),
-  target: z.string(),
+  target,
 });
 
 export const assertion = z.discriminatedUnion("type", [
@@ -117,7 +119,7 @@ export const monitorKinds = ["http", "tcp", "dns"] as const;
 export type MonitorKind = (typeof monitorKinds)[number];
 
 export const headerEntry = z.object({
-  key: z.string(),
-  value: z.string(),
+  key: z.string().max(LIMITS.headerName),
+  value: z.string().max(LIMITS.headerValue),
 });
 export type HeaderEntry = z.infer<typeof headerEntry>;

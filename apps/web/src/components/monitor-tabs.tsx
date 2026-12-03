@@ -14,13 +14,13 @@ const TABS = [
   { slug: "edit", label: "Settings" },
 ];
 
-export function MonitorTabs({ monitorId }: { monitorId: string }) {
+export function MonitorTabs({ monitorId, canEdit }: { monitorId: string; canEdit: boolean }) {
   const pathname = usePathname();
   const base = `/monitors/${monitorId}`;
 
   return (
     <nav className="inline-flex h-9 items-center gap-0.5 rounded-md border border-border bg-card p-0.5">
-      {TABS.map((t) => {
+      {TABS.filter((t) => canEdit || t.slug !== "edit").map((t) => {
         const href = t.slug ? `${base}/${t.slug}` : base;
         const isActive = t.slug
           ? pathname === href || pathname.startsWith(`${href}/`)

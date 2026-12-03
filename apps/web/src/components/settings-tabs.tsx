@@ -9,15 +9,16 @@ const TABS = [
   { href: "/settings/members", label: "Members" },
   { href: "/settings/templates", label: "Templates" },
   { href: "/settings/probe-locations", label: "Probe locations" },
-  { href: "/settings/system", label: "System" },
+  { href: "/settings/system", label: "System", operatorOnly: true },
   { href: "/settings/account", label: "Account" },
 ];
 
-export function SettingsTabs() {
+export function SettingsTabs({ isOperator }: { isOperator: boolean }) {
   const pathname = usePathname();
+  const tabs = TABS.filter((t) => isOperator || !("operatorOnly" in t));
   return (
     <nav className="inline-flex h-9 w-fit items-center gap-0.5 rounded-md border border-border bg-card p-0.5">
-      {TABS.map((t) => {
+      {tabs.map((t) => {
         const isActive = pathname === t.href || pathname.startsWith(`${t.href}/`);
         return (
           <Link

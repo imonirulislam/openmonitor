@@ -3,31 +3,22 @@
 import { randomBytes } from "node:crypto";
 import { and, db, eq, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { isUuid, LIMITS, legacySlug, name, optionalText } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logAudit } from "~/lib/audit";
 import { heartbeatSlug } from "~/lib/resolve-entity";
-import { getCurrentWorkspace } from "~/lib/workspace";
+import { requireEditor } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
 
 const writeSchema = z.object({
-  slug: z
-    .string()
-    .min(2)
-    .max(80)
-    .regex(/^[a-z0-9-]+$/, "lowercase letters, numbers, and dashes only"),
-  name: z.string().min(1).max(200),
-  description: z.string().max(2000).optional(),
+  slug: legacySlug({ min: 2 }),
+  name: name(),
+  description: optionalText(LIMITS.description),
   expectedIntervalSeconds: z.coerce.number().int().min(30).max(86_400).default(300),
   graceSeconds: z.coerce.number().int().min(0).max(3_600).default(60),
 });
-
-async function requireEditor() {
-  const ws = await getCurrentWorkspace();
-  if (ws.role === "viewer") throw new Error("forbidden: editor role required");
-  return ws;
-}
 
 function scope(id: string, workspaceId: string) {
   return and(
@@ -36,7 +27,7 @@ function scope(id: string, workspaceId: string) {
   );
 }
 
-/** 32 random bytes hex-encoded — opaque to anyone who didn't create it. */
+/** 20 random bytes hex-encoded — opaque to anyone who didn't create it. */
 function generateToken(): string {
   return randomBytes(20).toString("hex");
 }
@@ -52,7 +43,7 @@ export async function createHeartbeat(formData: FormData) {
       workspaceId: ws.workspaceId,
       slug: parsed.slug,
       name: parsed.name,
-      description: parsed.description ?? null,
+      description: parsed.description,
       expectedIntervalSeconds: parsed.expectedIntervalSeconds,
       graceSeconds: parsed.graceSeconds,
       token: generateToken(),
@@ -61,6 +52,8 @@ export async function createHeartbeat(formData: FormData) {
     .returning({ id: schema.heartbeatMonitors.id });
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "heartbeat.created",
     targetType: "monitor",
     targetId: created?.id,
@@ -73,24 +66,28 @@ export async function createHeartbeat(formData: FormData) {
 
 export async function updateHeartbeat(id: string, formData: FormData) {
   const ws = await requireEditor();
-  const addr = await heartbeatSlug(id);
+  const addr = await heartbeatSlug(id, ws.workspaceId);
   const parsed = parseOrFlash(writeSchema, Object.fromEntries(formData), `/heartbeats/${addr}`);
   const enabled = formData.get("enabled") === "true";
 
-  await db()
+  const [updated] = await db()
     .update(schema.heartbeatMonitors)
     .set({
       slug: parsed.slug,
       name: parsed.name,
-      description: parsed.description ?? null,
+      description: parsed.description,
       expectedIntervalSeconds: parsed.expectedIntervalSeconds,
       graceSeconds: parsed.graceSeconds,
       enabled,
       updatedAt: new Date(),
     })
-    .where(scope(id, ws.workspaceId));
+    .where(scope(id, ws.workspaceId))
+    .returning({ id: schema.heartbeatMonitors.id });
+  if (!updated) notFound();
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "heartbeat.updated",
     targetType: "monitor",
     targetId: id,
@@ -104,15 +101,20 @@ export async function updateHeartbeat(id: string, formData: FormData) {
 /** Mint a new token, invalidating the old one. */
 export async function rotateHeartbeatToken(id: string) {
   const ws = await requireEditor();
-  const addr = await heartbeatSlug(id);
-  await db()
+  const addr = await heartbeatSlug(id, ws.workspaceId);
+  const [rotated] = await db()
     .update(schema.heartbeatMonitors)
     .set({ token: generateToken(), updatedAt: new Date() })
-    .where(scope(id, ws.workspaceId));
+    .where(scope(id, ws.workspaceId))
+    .returning({ name: schema.heartbeatMonitors.name });
+  if (!rotated) notFound();
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "heartbeat.token_rotated",
     targetType: "monitor",
     targetId: id,
+    targetLabel: rotated.name,
   });
   revalidatePath(`/heartbeats/${addr}`);
   redirect(withToastRedirect(`/heartbeats/${addr}`, "Token rotated", "info"));
@@ -120,11 +122,19 @@ export async function rotateHeartbeatToken(id: string) {
 
 export async function deleteHeartbeat(id: string) {
   const ws = await requireEditor();
-  await db().delete(schema.heartbeatMonitors).where(scope(id, ws.workspaceId));
+  if (!isUuid(id)) notFound();
+  const [deleted] = await db()
+    .delete(schema.heartbeatMonitors)
+    .where(scope(id, ws.workspaceId))
+    .returning({ name: schema.heartbeatMonitors.name });
+  if (!deleted) notFound();
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "heartbeat.deleted",
     targetType: "monitor",
     targetId: id,
+    targetLabel: deleted.name,
   });
   revalidatePath("/heartbeats");
   redirect(withToastRedirect("/heartbeats", "Heartbeat deleted", "info"));

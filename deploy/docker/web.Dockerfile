@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM oven/bun:1-alpine AS base
+FROM oven/bun:1.3.14-alpine AS base
 WORKDIR /repo
 
 FROM base AS deps
@@ -12,6 +12,7 @@ COPY packages/diagnostics/package.json ./packages/diagnostics/
 COPY packages/notifications/package.json ./packages/notifications/
 COPY packages/regions/package.json ./packages/regions/
 COPY packages/tsconfig/package.json ./packages/tsconfig/
+COPY packages/validators/package.json ./packages/validators/
 COPY packages/ui/package.json ./packages/ui/
 COPY apps/api/package.json ./apps/api/
 COPY apps/notifier/package.json ./apps/notifier/
@@ -30,16 +31,21 @@ COPY apps/web ./apps/web
 ENV DATABASE_URL=postgres://build:build@localhost:5432/build
 ENV AUTH_SECRET=build-time-placeholder-not-used-at-runtime
 ENV SKIP_ENV_VALIDATION=1
+# next.config headers() are baked in at build time; a runtime value does nothing.
+ARG HSTS_INCLUDE_SUBDOMAINS=""
+ENV HSTS_INCLUDE_SUBDOMAINS=$HSTS_INCLUDE_SUBDOMAINS
 RUN bun run --filter @openmonitor/web build
 
-FROM node:22-alpine AS runner
+FROM node:22.23.5-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 # Copy whole trees so the isolated linker's relative symlinks stay valid:
 # apps/web/node_modules/* -> ../../../node_modules/.bun/* and ../../../../packages/*
 COPY --from=build /repo/node_modules /app/node_modules
-COPY --from=build /repo/packages /app/packages
-COPY --from=build /repo/apps/web /app/apps/web
+COPY --from=build --chown=node:node /repo/packages /app/packages
+# next start writes .next/cache, so the app tree has to be writable by node.
+COPY --from=build --chown=node:node /repo/apps/web /app/apps/web
 WORKDIR /app/apps/web
+USER node
 EXPOSE 5001
 CMD ["/app/node_modules/.bin/next", "start", "--port", "5001"]

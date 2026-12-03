@@ -14,4 +14,7 @@ type Config struct {
 	// immediately on each notification. When unset, the checker still works
 	// but only refreshes on the periodic tick.
 	DatabaseURL string
+	// AllowPrivateTargets lets probes reach loopback, RFC1918, CGNAT and ULA
+	// addresses. Off on the shared fleet; link-local and metadata stay blocked either way.
+	AllowPrivateTargets bool
 }

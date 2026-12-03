@@ -1,4 +1,4 @@
-import { asc, db, eq, schema } from "@openmonitor/db";
+import { and, asc, db, eq, schema } from "@openmonitor/db";
 import {
   Badge,
   Button,
@@ -14,6 +14,7 @@ import {
   Separator,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { notFound } from "next/navigation";
 import { IncidentSeverityBadge, IncidentStatusBadge } from "~/components/incident-badges";
 import { postIncidentUpdate } from "~/lib/actions/incidents";
@@ -29,7 +30,7 @@ export default async function IncidentDetailPage({ params }: { params: Promise<{
   const [incident] = await conn
     .select()
     .from(schema.incidents)
-    .where(eq(schema.incidents.id, id))
+    .where(and(eq(schema.incidents.id, id), eq(schema.incidents.workspaceId, workspaceId)))
     .limit(1);
   if (!incident) notFound();
 
@@ -111,7 +112,13 @@ export default async function IncidentDetailPage({ params }: { params: Promise<{
                 <option value="monitoring">Monitoring</option>
                 <option value="resolved">Resolved</option>
               </Select>
-              <Textarea name="message" rows={3} required placeholder="What's the latest?" />
+              <Textarea
+                name="message"
+                rows={3}
+                required
+                maxLength={LIMITS.longText}
+                placeholder="What's the latest?"
+              />
               <Button type="submit" className="self-start">
                 Post update
               </Button>

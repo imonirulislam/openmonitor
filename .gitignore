@@ -43,6 +43,12 @@ coverage/
 
 # Misc
 *.pem
+
+# curl cookie jars: they hold a live session token
+slug.txt
+cookies.txt
+*.cookies
+cookie-jar*
 *.tsbuildinfo
 
 # Reference checkout — read-only, ignored

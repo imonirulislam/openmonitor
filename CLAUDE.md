@@ -48,7 +48,7 @@ Slack-only notifications, Postgres single-tenant.
 | `apps/notifier` | Hono worker | Drains `events` outbox, dispatches Slack messages, retries with backoff. Self-paced loop or cron-driven via `/cron/*` — see its CLAUDE.md |
 | `apps/checker` | Go (stdlib) | Pulls monitor list from API, runs HTTP probes, posts results back |
 
-## The nine packages
+## The ten packages
 
 | Package | Purpose |
 |---|---|
@@ -60,6 +60,7 @@ Slack-only notifications, Postgres single-tenant.
 | `@openmonitor/ui` | Shared status badges, uptime bar, severity badge. Used by both Next.js apps. |
 | `@openmonitor/regions` | Region code → city, flag, continent, provider. Static catalogue with a per-deployment fallback. |
 | `@openmonitor/diagnostics` | Probe facts → a plain-language verdict: where an outage is failing, whether a slowdown is unusual for the hour, what changed first. Pure functions, no I/O — the queries live in `clickhouse`. |
+| `@openmonitor/validators` | Shared input caps and syntax rules: `LIMITS`, Zod helpers, and the matching checks for output sinks. Zod only, so client components, middleware and every app can import it. |
 | `@openmonitor/tsconfig` | Three tsconfig presets: base, node, nextjs. |
 
 ## Cross-cutting rules
@@ -107,16 +108,35 @@ User input (forms, API request bodies) is validated with Zod. Once it crosses th
 into a server action or route handler, treat it as trusted. Don't sprinkle defensive checks
 through internal code.
 
+The rules come from `@openmonitor/validators`, not from a local `z.string()`: one cap per
+field, shared by the schema and the form's `maxLength`. Tenants are untrusted (anyone can
+sign up and is an admin of their workspace), and rows stored before a rule existed are
+returned as they are, so a value that reaches an `href`, a `<style>`, Slack mrkdwn or an
+outbound request is checked again at that sink with the same package.
+
 ### 6. Server-only modules
 
 `@openmonitor/db`, `@openmonitor/auth`, and `@openmonitor/notifications` are server-only. Don't
 import them into client components — Next.js will fail the build, but be deliberate about
 the boundary.
 
+### 7. Sessions are revocable; secrets stay out of URLs and page payloads
+
+- A JWT can't be revoked at the edge. `apps/web` reads the session through the guards in
+  `~/lib/workspace` (`requireLiveSession()` underneath), never bare `auth()`: a deactivated
+  user or a session older than `users.sessions_valid_after` goes to `/session-expired`.
+- Anything that should sign other sessions out (password change, deactivation, invite
+  claim) sets `sessionsValidAfter: new Date()`. It is compared with the JWT's `authTime`.
+- An action that mints a secret (probe token, invite link) returns it as `useActionState`
+  state, shown once. Never in a redirect query string.
+- Stored secrets (Slack webhook URL, heartbeat token for viewers) are not selected into a
+  page payload.
+
 ## Roles
 
 `admin` > `editor` > `viewer`. Server actions check `requireEditor()` (refuses viewer).
 Add `requireAdmin()` only when there's an admin-only screen — don't pre-build the gate.
+`canEdit(role)` hides write controls in pages; it is not a guard, the action still checks.
 
 These are **per-workspace** roles, read from `workspace_members`. "admin" means admin of
 one tenant, and anyone who creates a workspace is an admin of it.

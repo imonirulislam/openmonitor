@@ -12,13 +12,18 @@ import {
   schema,
 } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
+import { isUuid, LIMITS, name, uuidList } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { logAudit } from "~/lib/audit";
 import { isOperator } from "~/lib/operator";
 import { requireAdmin, requireEditor } from "~/lib/workspace";
-import { parseOrFlash } from "~/lib/zod-flash";
+
+export type ProbeTokenState =
+  | { ok: true; secret: string; id: string; rotated: boolean }
+  | { ok: false; error: string }
+  | null;
 
 const PATH = "/settings/probe-locations";
 
@@ -27,17 +32,18 @@ const visibleTo = (workspaceId: string) =>
   or(isNull(schema.probeLocations.workspaceId), eq(schema.probeLocations.workspaceId, workspaceId));
 
 const locationSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: name(LIMITS.probeLocationName),
   // Stored on every probe result and used as the reduction key, so keep it to
   // the shape people expect in a region column.
   region: z
     .string()
+    .trim()
     .min(1)
-    .max(50)
+    .max(LIMITS.region)
     .regex(/^[a-z0-9-]+$/, "lowercase letters, numbers and dashes only"),
   // Optional. @openmonitor/regions infers one from the code, which is wrong
   // for a self-hosted box reusing an IATA name; this overrides it.
-  provider: z.string().max(50).optional(),
+  provider: z.string().trim().max(LIMITS.provider).optional(),
 });
 
 /**
@@ -57,6 +63,7 @@ const locationSchema = z.object({
  */
 async function requireMutableLocation(id: string) {
   const ws = await requireEditor();
+  if (!isUuid(id)) throw new Error("probe location not found");
 
   const [location] = await db()
     .select({
@@ -81,20 +88,26 @@ async function requireMutableLocation(id: string) {
 }
 
 /**
- * Creates a location and returns its token exactly once, via the redirect
- * query string. Only the hash is stored, so there is no way to show it again —
- * losing it means rotating.
+ * Returns the token exactly once, as action state. Only the hash is stored, so
+ * there is no way to show it again — losing it means rotating.
  */
-export async function createProbeLocation(formData: FormData) {
+export async function createProbeLocation(
+  _prev: ProbeTokenState,
+  formData: FormData,
+): Promise<ProbeTokenState> {
   const ws = await requireAdmin();
-  const parsed = parseOrFlash(locationSchema, Object.fromEntries(formData), PATH);
+  const result = locationSchema.safeParse(Object.fromEntries(formData));
+  if (!result.success) {
+    return { ok: false, error: result.error.issues[0]?.message ?? "Validation failed" };
+  }
+  const parsed = result.data;
 
   // Default to a private location owned by the caller's workspace. Only an
   // instance operator can add to the shared fleet, because every other tenant
   // then gets to select it.
   const wantsShared = formData.get("shared") === "on";
   if (wantsShared && !isOperator(ws.email)) {
-    throw new Error("forbidden: only the instance operator can create shared locations");
+    return { ok: false, error: "Only the instance operator can create shared locations" };
   }
 
   const token = generateProbeToken();
@@ -108,9 +121,11 @@ export async function createProbeLocation(formData: FormData) {
       tokenHash: hashProbeToken(token),
     })
     .returning({ id: schema.probeLocations.id });
-  if (!created) throw new Error("failed to create probe location");
+  if (!created) return { ok: false, error: "Could not create the location" };
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "probe_location.created",
     targetType: "probe_location",
     targetId: created.id,
@@ -118,12 +133,15 @@ export async function createProbeLocation(formData: FormData) {
     metadata: { shared: wantsShared },
   });
   revalidatePath(PATH);
-  redirect(`${PATH}?created=${created.id}&token=${encodeURIComponent(token)}`);
+  return { ok: true, secret: token, id: created.id, rotated: false };
 }
 
 /** Invalidates the old token immediately; any checker still using it gets 401. */
-export async function rotateProbeLocationToken(id: string) {
-  const { location } = await requireMutableLocation(id);
+export async function rotateProbeLocationToken(
+  _prev: ProbeTokenState,
+  id: string,
+): Promise<ProbeTokenState> {
+  const { ws, location } = await requireMutableLocation(id);
   const token = generateProbeToken();
 
   const [updated] = await db()
@@ -131,25 +149,29 @@ export async function rotateProbeLocationToken(id: string) {
     .set({ tokenHash: hashProbeToken(token), updatedAt: new Date() })
     .where(eq(schema.probeLocations.id, id))
     .returning({ id: schema.probeLocations.id });
-  if (!updated) throw new Error("probe location not found");
+  if (!updated) return { ok: false, error: "Probe location not found" };
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "probe_location.token_rotated",
     targetType: "probe_location",
     targetId: id,
     targetLabel: location.region,
   });
   revalidatePath(PATH);
-  redirect(`${PATH}?created=${updated.id}&token=${encodeURIComponent(token)}&rotated=1`);
+  return { ok: true, secret: token, id: updated.id, rotated: true };
 }
 
 export async function setProbeLocationEnabled(id: string, enabled: boolean) {
-  const { location } = await requireMutableLocation(id);
+  const { ws, location } = await requireMutableLocation(id);
   await db()
     .update(schema.probeLocations)
-    .set({ enabled, updatedAt: new Date() })
+    .set({ enabled: z.boolean().parse(enabled), updatedAt: new Date() })
     .where(eq(schema.probeLocations.id, id));
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: enabled ? "probe_location.enabled" : "probe_location.disabled",
     targetType: "probe_location",
     targetId: id,
@@ -164,7 +186,7 @@ export async function setProbeLocationEnabled(id: string, enabled: boolean) {
  * status stops counting a region that will never report again.
  */
 export async function deleteProbeLocation(id: string) {
-  const { location } = await requireMutableLocation(id);
+  const { ws, location } = await requireMutableLocation(id);
 
   await db().transaction(async (tx) => {
     // Which monitors this location covered, read before the delete — cascading
@@ -217,6 +239,8 @@ export async function deleteProbeLocation(id: string) {
   });
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "probe_location.deleted",
     targetType: "probe_location",
     targetId: id,
@@ -238,6 +262,8 @@ export async function deleteProbeLocation(id: string) {
  */
 export async function setProbeLocationMonitors(id: string, monitorIds: string[]) {
   const ws = await requireEditor();
+  if (!isUuid(id)) throw new Error("probe location not found");
+  const requested = uuidList().parse(monitorIds);
 
   const [location] = await db()
     .select({ id: schema.probeLocations.id, region: schema.probeLocations.region })
@@ -253,7 +279,7 @@ export async function setProbeLocationMonitors(id: string, monitorIds: string[])
     .from(schema.monitors)
     .where(eq(schema.monitors.workspaceId, ws.workspaceId));
   const ownedIds = new Set(owned.map((m) => m.id));
-  const toAssign = monitorIds.filter((m) => ownedIds.has(m));
+  const toAssign = requested.filter((m) => ownedIds.has(m));
 
   await db().transaction(async (tx) => {
     await tx
@@ -278,6 +304,8 @@ export async function setProbeLocationMonitors(id: string, monitorIds: string[])
   });
 
   await logAudit({
+    workspaceId: ws.workspaceId,
+    actor: ws,
     action: "probe_location.monitors_updated",
     targetType: "probe_location",
     targetId: id,

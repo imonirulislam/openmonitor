@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import { StatusPageView } from "~/components/status-page-view";
-import { api } from "~/lib/api";
+import { pageMetadata } from "~/lib/page-identity";
+import { pathSlug, requestHost } from "~/lib/request-host";
 
 export const revalidate = 30;
+
+type Params = { params: Promise<{ slug: string }> };
 
 /**
  * Single-segment public route — `/<page-slug>`. Slug-only lookup against the
@@ -15,28 +17,12 @@ export const revalidate = 30;
  * two-segment `[slug]/[pageSlug]/page.tsx` underneath without Next's "two
  * different dynamic param names at the same level" rule kicking in.
  */
-export default async function PageBySlug({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = await params;
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? undefined;
-  return <StatusPageView page={slug} host={host} />;
+export default async function PageBySlug({ params }: Params) {
+  const page = pathSlug((await params).slug);
+  return <StatusPageView page={page} host={await requestHost()} />;
 }
 
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}): Promise<Metadata> {
-  const { slug } = await params;
-  try {
-    const h = await headers();
-    const host = h.get("x-forwarded-host") ?? h.get("host") ?? undefined;
-    const summary = await api().getStatus({ page: slug, host });
-    return {
-      title: summary.page.name,
-      icons: summary.page.iconUrl ? { icon: summary.page.iconUrl } : undefined,
-    };
-  } catch {
-    return {};
-  }
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const page = pathSlug((await params).slug);
+  return pageMetadata({ page, host: await requestHost() });
 }

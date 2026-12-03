@@ -13,6 +13,7 @@ import {
   SheetTrigger,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { PlusIcon } from "lucide-react";
 import { MonitorMultiSelect } from "./monitor-multi-select";
 
@@ -48,7 +49,7 @@ export function IncidentSheet({
         <form action={action} className="flex flex-col gap-3 overflow-y-auto pb-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="title">Title</Label>
-            <Input id="title" name="title" required maxLength={300} />
+            <Input id="title" name="title" required maxLength={LIMITS.title} />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -75,7 +76,7 @@ export function IncidentSheet({
             <Label htmlFor="message">
               Initial update <span className="font-normal text-muted-foreground">(markdown)</span>
             </Label>
-            <Textarea id="message" name="message" rows={4} required maxLength={5000} />
+            <Textarea id="message" name="message" rows={4} required maxLength={LIMITS.longText} />
           </div>
 
           <fieldset className="flex flex-col gap-1.5">

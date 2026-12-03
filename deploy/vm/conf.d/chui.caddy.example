@@ -7,7 +7,7 @@
 # an unauthenticated request.
 #
 # Generate the hash:
-#   docker run --rm caddy:2-alpine caddy hash-password --plaintext 'your-password'
+#   docker run --rm caddy:2.11.9-alpine caddy hash-password --plaintext 'your-password'
 chui.example.com {
 	basic_auth {
 		admin $2a$14$REPLACE_WITH_YOUR_BCRYPT_HASH

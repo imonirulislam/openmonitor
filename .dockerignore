@@ -3,7 +3,14 @@
 **/dist
 **/.turbo
 .git
-.env*
+**/.env*
+!**/.env.example
+**/.vercel
+**/*.pem
+slug.txt
+**/cookies.txt
+**/*.cookies
+**/cookie-jar*
 *.log
 _reference
 deploy

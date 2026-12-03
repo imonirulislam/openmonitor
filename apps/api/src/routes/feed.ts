@@ -1,10 +1,13 @@
-import { and, db, desc, eq, gte, schema, sql } from "@openmonitor/db";
+import { and, db, desc, eq, gte, inArray, schema } from "@openmonitor/db";
 import { Hono } from "hono";
-import { resolveStatusPage } from "../lib/resolve-page";
+import { incidentIdsFor, maintenanceIdsFor, pageMonitorIds } from "../lib/page-scope";
+import { publicQuery, requestedPage, safeHost } from "../lib/public-query";
+import { pageAccess, resolveStatusPage } from "../lib/resolve-page";
 
 export const feedRoutes = new Hono();
 
 const RECENT_DAYS = 60;
+const MAX_ITEMS = 50;
 
 /**
  * RSS 2.0 feed of incidents + maintenance for a single status page.
@@ -16,47 +19,59 @@ const RECENT_DAYS = 60;
  *
  * Items include both incidents (with the latest update message in <description>)
  * and maintenance windows. Sorted newest first.
+ *
+ * A password-protected page has no feed. Unlock tokens last a day, so a reader
+ * could not stay subscribed, and a feed URL is the kind that gets shared.
  */
-feedRoutes.get("/v1/feed.xml", async (c) => {
-  const workspaceSlug = c.req.query("workspace");
-  const pageSlug = c.req.query("page") ?? "default";
-  const host = c.req.query("host") ?? c.req.header("host");
+feedRoutes.get("/v1/feed.xml", publicQuery, async (c) => {
+  const q = c.req.valid("query");
+  const host = q.host ?? safeHost(c.req.header("host"));
   const conn = db();
 
-  const page = await resolveStatusPage(conn, workspaceSlug, pageSlug, host);
-  if (!page || !page.isPublic) return c.text("not found", 404);
+  const page = await resolveStatusPage(conn, q.workspace, requestedPage(q), host);
+  if (!page || pageAccess(c, page) !== "open") return c.text("not found", 404);
 
   const since = new Date(Date.now() - RECENT_DAYS * 24 * 60 * 60 * 1000);
   const ws = page.workspaceId;
+  const monitorIds = await pageMonitorIds(conn, page);
 
   const incidents = await conn
     .select()
     .from(schema.incidents)
-    .where(and(eq(schema.incidents.workspaceId, ws), gte(schema.incidents.startedAt, since)))
-    .orderBy(desc(schema.incidents.startedAt));
+    .where(
+      and(
+        eq(schema.incidents.workspaceId, ws),
+        gte(schema.incidents.startedAt, since),
+        inArray(schema.incidents.id, incidentIdsFor(conn, monitorIds)),
+      ),
+    )
+    .orderBy(desc(schema.incidents.startedAt))
+    .limit(MAX_ITEMS);
 
   const incidentIds = incidents.map((i) => i.id);
   const updates =
     incidentIds.length > 0
       ? await conn
-          .select()
+          .selectDistinctOn([schema.incidentUpdates.incidentId])
           .from(schema.incidentUpdates)
-          .where(sql`${schema.incidentUpdates.incidentId} = ANY(${incidentIds})`)
-          .orderBy(desc(schema.incidentUpdates.createdAt))
+          .where(inArray(schema.incidentUpdates.incidentId, incidentIds))
+          .orderBy(schema.incidentUpdates.incidentId, desc(schema.incidentUpdates.createdAt))
       : [];
 
-  const latestUpdateByIncident = new Map<string, (typeof updates)[number]>();
-  for (const u of updates) {
-    if (!latestUpdateByIncident.has(u.incidentId)) {
-      latestUpdateByIncident.set(u.incidentId, u);
-    }
-  }
+  const latestUpdateByIncident = new Map(updates.map((u) => [u.incidentId, u]));
 
   const maintenances = await conn
     .select()
     .from(schema.maintenances)
-    .where(and(eq(schema.maintenances.workspaceId, ws), gte(schema.maintenances.startsAt, since)))
-    .orderBy(desc(schema.maintenances.startsAt));
+    .where(
+      and(
+        eq(schema.maintenances.workspaceId, ws),
+        gte(schema.maintenances.startsAt, since),
+        inArray(schema.maintenances.id, maintenanceIdsFor(conn, monitorIds)),
+      ),
+    )
+    .orderBy(desc(schema.maintenances.startsAt))
+    .limit(MAX_ITEMS);
 
   // Compose the feed link from the request URL — keeps the feed self-describing
   // without us having to know the public hostname at config time.
@@ -96,6 +111,7 @@ feedRoutes.get("/v1/feed.xml", async (c) => {
     });
   }
   items.sort((a, b) => b.pubDate.getTime() - a.pubDate.getTime());
+  items.length = Math.min(items.length, MAX_ITEMS);
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
@@ -124,8 +140,14 @@ ${items
   return c.body(xml);
 });
 
+// Characters XML 1.0 forbids outright; one of them makes the whole feed unparseable.
+const XML_ILLEGAL =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the control range is the point
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g; // oxlint-disable-line no-control-regex
+
 function esc(s: string): string {
   return s
+    .replace(XML_ILLEGAL, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

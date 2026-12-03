@@ -16,21 +16,49 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { probeAuth } from "../middleware/probe-auth";
 
+const MAX_ERROR_CHARS = 1000;
+const MAX_LATENCY_MS = 600_000;
+const MAX_CLOCK_LAG_MS = 10 * 60 * 1000;
+const MAX_CLOCK_LEAD_MS = 60 * 1000;
+
+// Out-of-range values are clamped, never refused: a 400 makes the checker
+// re-post, and a tenant-run checker holds its own token.
+function clamped(max: number) {
+  return z
+    .number()
+    .nullable()
+    .transform((v) =>
+      v === null || !Number.isFinite(v) ? null : Math.min(Math.max(Math.trunc(v), 0), max),
+    );
+}
+
 const probeSchema = z.object({
   monitorId: z.string().uuid(),
   status: z.enum(["up", "down", "degraded", "unknown"]),
-  statusCode: z.number().int().nullable(),
-  latencyMs: z.number().int().nullable(),
+  statusCode: clamped(999),
+  latencyMs: clamped(MAX_LATENCY_MS),
   // Per-phase latencies. All optional + nullable so older checkers and
   // non-HTTP probes (heartbeat, future TCP/DNS) keep working.
-  latencyDnsMs: z.number().int().nullable().optional(),
-  latencyConnectMs: z.number().int().nullable().optional(),
-  latencyTlsMs: z.number().int().nullable().optional(),
-  latencyTtfbMs: z.number().int().nullable().optional(),
-  latencyTransferMs: z.number().int().nullable().optional(),
-  error: z.string().nullable(),
-  checkedAt: z.string().datetime().optional(),
+  latencyDnsMs: clamped(MAX_LATENCY_MS).optional(),
+  latencyConnectMs: clamped(MAX_LATENCY_MS).optional(),
+  latencyTlsMs: clamped(MAX_LATENCY_MS).optional(),
+  latencyTtfbMs: clamped(MAX_LATENCY_MS).optional(),
+  latencyTransferMs: clamped(MAX_LATENCY_MS).optional(),
+  error: z
+    .string()
+    .nullable()
+    .transform((v) => v?.replaceAll("\u0000", "").slice(0, MAX_ERROR_CHARS) ?? null),
+  checkedAt: z.string().max(64).optional(),
 });
+
+/** The checker's timestamp when its clock is believable, otherwise ours. */
+function trustedCheckedAt(raw: string | undefined): Date {
+  const now = Date.now();
+  const claimed = raw ? Date.parse(raw) : Number.NaN;
+  if (Number.isNaN(claimed)) return new Date(now);
+  if (claimed < now - MAX_CLOCK_LAG_MS || claimed > now + MAX_CLOCK_LEAD_MS) return new Date(now);
+  return new Date(claimed);
+}
 
 /** Format a duration in ms as a human-readable string (e.g. "12m", "1h 5m"). */
 function formatDuration(ms: number): string {
@@ -86,7 +114,7 @@ probeRoutes.post("/v1/probes/results", zValidator("json", probeSchema), async (c
   // The token names the region; the caller never gets to assert it.
   const region = identity.region;
 
-  const checkedAt = body.checkedAt ? new Date(body.checkedAt) : new Date();
+  const checkedAt = trustedCheckedAt(body.checkedAt);
   const previousStatus = monitor.currentStatus;
   const threshold = monitor.autoIncidentThreshold ?? 0;
 
@@ -444,6 +472,9 @@ probeRoutes.get("/v1/probes/monitors", async (c) => {
     .where(
       and(
         eq(schema.monitors.enabled, true),
+        identity.workspaceId === null
+          ? undefined
+          : eq(schema.monitors.workspaceId, identity.workspaceId),
         inArray(
           schema.monitors.id,
           conn

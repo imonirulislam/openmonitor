@@ -11,15 +11,25 @@ Different blast radius and traffic profile:
 
 ## Data flow
 
-- All reads go through `@openmonitor/api-client` against `process.env.API_URL` (server-side).
+- All reads go through `@openmonitor/api-client` against `API_URL` (server-side).
+- The browser talks to this origin only (`connect-src 'self'`). Its one fetch, the history
+  refetch in the visitor's timezone, goes to `/api/history`, which proxies to the API.
+- `/api/history` is not a general proxy: fixed upstream and path, the host is the request's
+  own, and `lib/history-query.ts` validates the rest. Keep it that way.
+- The unlock token lives in an httpOnly cookie and is sent to the API as a bearer header.
+  Never pass it to a client component or put it in a URL.
+- The image is built without env. Read `API_URL` / `NEXT_PUBLIC_API_URL` through
+  `lib/runtime-env.ts`; a literal `process.env.NEXT_PUBLIC_X` is frozen at build time.
+  `NEXT_PUBLIC_API_URL` is only the public origin for the footer's RSS link.
 - `revalidate = 30` on the home page — at most one DB hit every 30s per node.
-- No server actions. No mutations. If a route needs a write, it belongs in `apps/web`.
+- No mutations. The one server action is the password unlock form, which sets a cookie.
 
 ## Conventions
 
 - Don't import from `@openmonitor/db` here. The boundary is the API. If you need a new shape,
   add it to `apps/api/src/routes/status.ts` and `@openmonitor/api-client`.
-- Don't add auth. The whole site is public.
+- Don't add auth beyond the page password. Tenant CSS is re-checked with `isSafeCss` at the
+  `<style>` sink and dropped whole when it fails.
 - Don't fetch from the client unless absolutely necessary — server components are cheaper and
   cache better. If you need live updates, use server-sent events from the API or a polling
   client component, but consider whether 30s revalidate is good enough first.

@@ -1,5 +1,5 @@
 import { countRunsFor, recentRuns } from "@openmonitor/clickhouse";
-import { db, eq, schema } from "@openmonitor/db";
+import { and, db, eq, schema } from "@openmonitor/db";
 import { notFound } from "next/navigation";
 import { MonitorLogsTable } from "~/components/monitor-logs-table";
 import { monitorIdFrom } from "~/lib/resolve-entity";
@@ -18,7 +18,7 @@ export default async function MonitorLogsPage({ params }: { params: Promise<{ id
   const [monitor] = await conn
     .select({ id: schema.monitors.id })
     .from(schema.monitors)
-    .where(eq(schema.monitors.id, id))
+    .where(and(eq(schema.monitors.id, id), eq(schema.monitors.workspaceId, workspaceId)))
     .limit(1);
   if (!monitor) notFound();
 

@@ -14,7 +14,10 @@ export type StatusIncident = {
   startedAt: string;
   resolvedAt: string | null;
   affected: AffectedMonitor[];
+  /** The opening update and the most recent ones; a long incident is cut in the middle. */
   updates: IncidentUpdateEntry[];
+  /** How many updates the incident has, when `updates` was cut. */
+  updateCount?: number;
   latestUpdate: string | null;
 };
 
@@ -38,6 +41,8 @@ export type StatusPageBranding = {
   contactUrl: string | null;
   /** Whether the footer carries "Monitored by OpenMonitor". */
   showAttribution: boolean;
+  /** Behind a password. Such a page has no RSS feed and only a neutral badge. */
+  protected: boolean;
 };
 
 export type StatusComponent = {
@@ -170,12 +175,10 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     const qs = params.toString();
-    return this.get<StatusSummary>(`/v1/status${qs ? `?${qs}` : ""}`);
+    return this.get<StatusSummary>(`/v1/status${qs ? `?${qs}` : ""}`, options.unlock);
   }
 
-  /** Histories for several monitors in one request; keyed by the caller's slug order. */
   /** Latency percentiles for the metrics tab, one request for the whole page. */
   async getMonitorPercentiles(
     slugs: string[],
@@ -195,13 +198,14 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     const res = await this.get<{ monitors: LatencyPercentiles[] }>(
       `/v1/monitors/latency?${params.toString()}`,
+      options.unlock,
     );
     return res.monitors;
   }
 
+  /** Histories for several monitors in one request; keyed by the caller's slug order. */
   async getMonitorHistories(
     slugs: string[],
     options: {
@@ -222,9 +226,9 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     const res = await this.get<{ monitors: MonitorHistory[] }>(
       `/v1/monitors/history?${params.toString()}`,
+      options.unlock,
     );
     return res.monitors;
   }
@@ -246,9 +250,9 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     return this.get<MonitorHistory>(
       `/v1/monitors/${encodeURIComponent(slug)}/history?${params.toString()}`,
+      options.unlock,
     );
   }
 
@@ -266,9 +270,9 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     return this.get<MonitorLatency>(
       `/v1/monitors/${encodeURIComponent(slug)}/latency?${params.toString()}`,
+      options.unlock,
     );
   }
 
@@ -276,13 +280,17 @@ export class ApiClient {
    * Submit a password to unlock a status page. Returns the signed token to
    * store as a cookie, or `null` on bad password. Status-page server actions
    * call this; visitors don't hit the API directly.
+   *
+   * A page with no password answers `protected: false` and an empty token:
+   * there is nothing to unlock and nothing worth storing. Throws
+   * `TooManyAttemptsError` when the page's attempt budget is spent.
    */
   async unlockPage(options: {
     workspace?: string;
     page?: string;
     host?: string;
     password: string;
-  }): Promise<{ token: string } | null> {
+  }): Promise<{ token: string; protected: boolean } | null> {
     const res = await this.fetchFn(`${this.baseUrl}/v1/pages/unlock`, {
       method: "POST",
       headers: { "content-type": "application/json", ...this.headers },
@@ -290,17 +298,26 @@ export class ApiClient {
       cache: "no-store",
     });
     if (res.status === 401) return null;
+    if (res.status === 429) {
+      throw new TooManyAttemptsError(Number(res.headers.get("retry-after")) || 60);
+    }
+    if (res.status === 404) throw new NotFoundError();
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       throw new Error(`api ${res.status}: ${body || res.statusText}`);
     }
-    const json = (await res.json()) as { token: string };
-    return { token: json.token };
+    const json = (await res.json()) as { token?: string; protected?: boolean };
+    return { token: json.token ?? "", protected: json.protected !== false };
   }
 
-  private async get<T>(path: string): Promise<T> {
+  // The unlock token goes in a header: a query string ends up in access logs.
+  private async get<T>(path: string, unlock?: string): Promise<T> {
     const res = await this.fetchFn(`${this.baseUrl}${path}`, {
-      headers: { accept: "application/json", ...this.headers },
+      headers: {
+        accept: "application/json",
+        ...this.headers,
+        ...(unlock ? { authorization: `Bearer ${unlock}` } : {}),
+      },
       cache: "no-store",
     });
     if (!res.ok) {
@@ -345,5 +362,13 @@ export class NotFoundError extends Error {
   constructor() {
     super("not found");
     this.name = "NotFoundError";
+  }
+}
+
+/** Thrown when the API answers 429: too many unlock attempts on this page for now. */
+export class TooManyAttemptsError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super("too many attempts");
+    this.name = "TooManyAttemptsError";
   }
 }

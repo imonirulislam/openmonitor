@@ -1,5 +1,5 @@
 import { db, schema } from "@openmonitor/db";
-import { auth } from "~/auth";
+import { LIMITS } from "@openmonitor/validators";
 
 export type AuditTarget =
   | "monitor"
@@ -9,22 +9,29 @@ export type AuditTarget =
   | "user"
   | "probe_location";
 
+/** A `CurrentWorkspace` satisfies this, so callers can pass `actor: ws`. */
+export type AuditActor = {
+  userId?: string | null;
+  id?: string | null;
+  email?: string | null;
+};
+
+const ACTION_MAX = 100;
+const LABEL_MAX = 200;
+
 /**
  * logAudit — write a row to audit_logs from a server action.
  *
- * Captures actor (from session), action verb, target type/id, and a
- * human-readable label so the audit-logs page renders without joining.
- * Metadata is for ad-hoc detail (e.g. before/after diffs); keep it small.
+ * The workspace and actor come from the caller, never from the session: the
+ * JWT carries the workspace the user signed in to, which is not the one they
+ * are acting in after a switch. With no workspace the row is skipped.
  *
- * Workspace is taken from the session's currentWorkspaceId. If no session is
- * bound (shouldn't happen because callers go through requireEditor first) we
- * skip the write — better an audit gap than a foreign-key violation crashing
- * the primary action.
- *
- * Logging is best-effort: if the write fails we swallow the error so the
- * primary action still succeeds. Audit gaps beat broken business logic.
+ * Best-effort: a failed write is logged and swallowed so the primary action
+ * still succeeds.
  */
 export async function logAudit(args: {
+  workspaceId: string;
+  actor: AuditActor | null;
   action: string;
   targetType: AuditTarget;
   targetId?: string | null;
@@ -32,18 +39,20 @@ export async function logAudit(args: {
   metadata?: Record<string, unknown>;
 }): Promise<void> {
   try {
-    const session = await auth();
-    if (!session?.user?.workspaceId) return;
+    if (!args.workspaceId) {
+      console.error(`audit log skipped, no workspace: ${args.action}`);
+      return;
+    }
     await db()
       .insert(schema.auditLogs)
       .values({
-        workspaceId: session.user.workspaceId,
-        actorId: session.user.id ?? null,
-        actorEmail: session.user.email ?? null,
-        action: args.action,
+        workspaceId: args.workspaceId,
+        actorId: args.actor?.userId ?? args.actor?.id ?? null,
+        actorEmail: args.actor?.email?.slice(0, LIMITS.email) ?? null,
+        action: args.action.slice(0, ACTION_MAX),
         targetType: args.targetType,
         targetId: args.targetId ?? null,
-        targetLabel: args.targetLabel ?? null,
+        targetLabel: args.targetLabel?.slice(0, LABEL_MAX) ?? null,
         metadata: args.metadata ?? null,
       });
   } catch (err) {

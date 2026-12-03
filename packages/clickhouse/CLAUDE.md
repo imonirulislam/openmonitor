@@ -20,6 +20,18 @@ adding a region is nearly free — in Postgres it multiplied the whole row.
 - **Retention is a TTL**, applied at DDL time from `RETENTION_RUN_DAYS`. Changing it needs
   `ALTER TABLE … MODIFY TTL`, not a restart. There is no sweep job.
 
+## Accounts
+
+- **App** (`CLICKHOUSE_USER`/`CLICKHOUSE_PASSWORD`): `SELECT, INSERT` on `monitor_runs`. Every
+  function in `runs.ts` runs as this. No DDL, no `DELETE` — retention is the TTL.
+- **Admin** (`CLICKHOUSE_ADMIN_USER`/`CLICKHOUSE_ADMIN_PASSWORD`): `migrate.ts` and the seed's
+  `deleteRunsFor` only. Migrate creates the app account and re-applies its password and grants
+  on every run.
+- No `CLICKHOUSE_ADMIN_USER` → one account does both and migrate warns. That's host-side dev
+  (`default`, no password) and any deployment that hasn't split yet.
+- A query that needs more than `SELECT`/`INSERT` fails as the app account. Add the grant in
+  `ensureAppUser` deliberately; don't point the apps at the admin.
+
 ## Conventions
 
 Queries go in `src/runs.ts` as typed functions — don't export the client. Keeping the SQL in

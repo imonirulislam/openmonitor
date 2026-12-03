@@ -136,12 +136,25 @@ export const FormDescription = React.forwardRef<
 });
 FormDescription.displayName = "FormDescription";
 
+// Array fields (headers, assertions) put their errors on the rows, not on the field.
+function firstErrorMessage(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const { message } = error as { message?: unknown };
+  if (typeof message === "string" && message) return message;
+  for (const [key, value] of Object.entries(error)) {
+    if (key === "ref") continue;
+    const nested = firstErrorMessage(value);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
 export const FormMessage = React.forwardRef<
   HTMLParagraphElement,
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, children, ...props }, ref) => {
   const { error, formMessageId } = useFormField();
-  const body = error ? String(error?.message ?? "") : children;
+  const body = error ? (firstErrorMessage(error) ?? "") : children;
   if (!body) return null;
   return (
     <p

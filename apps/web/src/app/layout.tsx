@@ -1,5 +1,6 @@
 import { cn, ThemeProvider, Toaster, ToastFlash } from "@openmonitor/ui";
 import localFont from "next/font/local";
+import { headers } from "next/headers";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
 import type { CSSProperties, ReactNode } from "react";
 import { Suspense } from "react";
@@ -35,7 +36,9 @@ export const metadata = {
   description: "Status page admin dashboard",
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+
   return (
     <html
       lang="en"
@@ -45,7 +48,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     >
       <body className="min-h-screen bg-background font-sans text-foreground antialiased">
         <NuqsAdapter>
-          <ThemeProvider defaultTheme="system">
+          <ThemeProvider defaultTheme="system" nonce={nonce}>
             {children}
             <Toaster position="bottom-right" />
             <Suspense fallback={null}>

@@ -8,9 +8,12 @@ import { Button } from "./button";
 export function ThemeProvider({
   children,
   defaultTheme = "system",
+  nonce,
 }: {
   children: ReactNode;
   defaultTheme?: "light" | "dark" | "system";
+  /** CSP nonce for the inline script next-themes injects. */
+  nonce?: string;
 }) {
   return (
     <NextThemeProvider
@@ -18,6 +21,7 @@ export function ThemeProvider({
       defaultTheme={defaultTheme}
       enableSystem
       disableTransitionOnChange
+      nonce={nonce}
     >
       {children}
     </NextThemeProvider>

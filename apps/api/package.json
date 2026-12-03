@@ -12,17 +12,18 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.0",
-    "@hono/zod-validator": "^0.4.0",
+    "@hono/node-server": "^2.1.11",
+    "@hono/zod-validator": "^0.9.1",
     "@openmonitor/auth": "workspace:*",
     "@openmonitor/clickhouse": "workspace:*",
     "@openmonitor/db": "workspace:*",
     "@openmonitor/diagnostics": "workspace:*",
+    "@openmonitor/validators": "workspace:*",
     "dotenv": "^16.4.5",
-    "hono": "^4.6.0",
+    "hono": "^4.13.23",
     "rrule": "^2.8.1",
     "tsx": "^4.19.0",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@openmonitor/tsconfig": "workspace:*",

@@ -9,6 +9,7 @@
  * Trims what still grows without bound in Postgres:
  *
  *   - events older than RETENTION_EVENT_DAYS (default 90) AND already 'sent'
+ *   - rate_limit_attempts windows older than a day
  *
  * Idempotent. Run from cron, e.g.:
  *   0 4 * * *  cd /app && bun run --filter @openmonitor/db retention
@@ -29,6 +30,7 @@ import { Pool } from "@neondatabase/serverless";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-serverless";
 import { configureNeon } from "./neon";
+import { sweepRateLimitAttempts } from "./rate-limit";
 import { affected } from "./raw";
 import { RETENTION_TASK, runTracked } from "./scheduled-tasks";
 import * as schema from "./schema";
@@ -49,6 +51,7 @@ async function main() {
   console.log(`Retention sweep: sent events > ${eventDays}d`);
 
   let totalEvents = 0;
+  let rateLimitRowsDeleted = 0;
 
   // Recorded under the same task name the API uses. Whichever path actually
   // runs the sweep, the System page has to show it — a cron'd `db:retention`
@@ -69,10 +72,12 @@ async function main() {
       totalEvents += deleted;
       if (deleted < BATCH_SIZE) break;
     }
-    return { eventsDeleted: totalEvents };
+    rateLimitRowsDeleted = await sweepRateLimitAttempts(db);
+    return { eventsDeleted: totalEvents, rateLimitRowsDeleted };
   });
 
   console.log(`events: deleted ${totalEvents} rows`);
+  console.log(`rate_limit_attempts: deleted ${rateLimitRowsDeleted} rows`);
 
   await pool.end();
   if (!outcome.ok) process.exitCode = 1;

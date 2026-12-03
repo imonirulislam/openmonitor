@@ -71,11 +71,24 @@ export CLICKHOUSE_URL='https://clickhouse.openmonitor.app' ADMIN_EMAIL='you@exam
 GitHub needs only `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID_*`, and — for the
 `migrate` job alone — `DATABASE_URL` and `CLICKHOUSE_*`.
 
+ClickHouse has two accounts:
+
+- **Admin** (`CLICKHOUSE_ADMIN_USER` / `CLICKHOUSE_ADMIN_PASSWORD`) — DDL and user
+  management. Only migrate uses it: the VM's `.env` and the GitHub secrets. Never on Vercel.
+- **App** (`CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD`) — `SELECT, INSERT` on `monitor_runs`,
+  nothing else. Migrate creates it and re-applies its password on every run. `web`, `api`
+  and the notifier connect as this.
+- Without `CLICKHOUSE_ADMIN_USER`, migrate uses `CLICKHOUSE_USER` for everything and logs a
+  warning — how deployments ran before the split.
+- Moving an existing deployment: put the old pair in `CLICKHOUSE_ADMIN_*`, pick a new
+  `CLICKHOUSE_USER` (`om_app`) and password, run migrate, then update Vercel and redeploy.
+  The old account keeps working throughout, so nothing breaks mid-way.
+
 | Project | Variables |
 |---|---|
-| all with data | `DATABASE_URL` (Neon **pooled** — the `-pooler` host), `CLICKHOUSE_URL` |
-| `marketing` | `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_STATUS_PAGE_URL`, `NEXT_PUBLIC_REPO_URL` |
-| `status-page` | `API_URL`, `NEXT_PUBLIC_API_URL`, optional `NEXT_PUBLIC_STATUS_*` branding |
+| all with data | `DATABASE_URL` (Neon **pooled** — the `-pooler` host), `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` (the app account) |
+| `marketing` | `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_STATUS_PAGE_URL`, `NEXT_PUBLIC_REPO_URL` (build time: the pages are prerendered; Docker takes them as build args) |
+| `status-page` | `API_URL`, `NEXT_PUBLIC_API_URL` (runtime: public API origin for the RSS link, not needed at build), optional `NEXT_PUBLIC_STATUS_*` branding |
 | `web` | `AUTH_SECRET`, `AUTH_URL`, `API_URL`, `PROBE_API_KEY`, `OPERATOR_EMAILS`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_STATUS_PAGE_URL`, optional `SIGNUPS_ENABLED=on` + `STATUS_PAGE_ROOT_DOMAIN` |
 | `api` | `PROBE_API_KEY`, `PAGE_UNLOCK_SECRET`, `CRON_SECRET`, `SLACK_SIGNING_SECRET`, `STATUS_PAGE_ROOT_DOMAIN`, **`RETENTION_ENABLED=off`** |
 | `notifier` | `CRON_SECRET`, **`NOTIFIER_POLL=off`**, `CLICKHOUSE_URL` (for the alert triage line) |
@@ -85,9 +98,66 @@ Leave `NEON_WS_PROXY` unset — local dev only.
 `RETENTION_ENABLED=off` and `NOTIFIER_POLL=off` fail silently if forgotten: both start a timer
 or loop a frozen function can never run, so they do nothing and look fine.
 
-`OPERATOR_EMAILS` is who may manage shared probe locations; unset means nobody. Workspace
-`admin` isn't enough — that role comes from `workspace_members`, so anyone who creates a
-workspace has it.
+`OPERATOR_EMAILS` is who may manage shared probe locations and open **Settings → System**
+(every workspace's monitors, the retention sweep). Workspace `admin` isn't enough — that role
+comes from `workspace_members`, so anyone who creates a workspace has it.
+
+- Unset means nobody: shared locations are read-only and the System tab is hidden for
+  everyone. A single-tenant self-host must set it to see System.
+- List only addresses you control. With `SIGNUPS_ENABLED=on`, an unclaimed address can be
+  registered by anyone.
+- Only an operator can deactivate accounts; workspace admins remove members instead.
+- An operator address cannot sign up or be invited by link. Create it with the
+  `packages/auth` bootstrap script.
+
+`AUTH_SECRET`, `PROBE_API_KEY`, `PAGE_UNLOCK_SECRET` and `CRON_SECRET` come from
+`./deploy/gen-secrets.sh`. `web` and `api` refuse to start on a missing one or on a known
+placeholder (`change-me-…`, `REPLACE_WITH_…`); `PAGE_UNLOCK_SECRET` has no default and needs
+32+ characters, since anyone who knows it can open every password-protected page.
+`web` also rejects `build-time-placeholder-not-used-at-runtime` as `AUTH_SECRET`; the check
+is skipped only when `SKIP_ENV_VALIDATION` is set, which the image build does.
+
+### Behaviour to expect after upgrading
+
+- Before deploying, run `psql "$DATABASE_URL" -X -f deploy/precheck-caps.sql` (read-only). It
+  lists rows stored before the input caps that are now over them; such a row still reads fine,
+  but its next save is rejected until it is brought under the cap.
+- Migration `0029_sessions_valid_after` must run before the new `web` starts: every dashboard
+  request reads that column.
+- On https deployments everyone signs in once more and lands in their sign-in workspace: the
+  session and workspace cookies are now `__Host-authjs.session-token` and
+  `__Host-openmonitor_workspace_id`. The old `__Secure-authjs.session-token` is ignored and
+  expires on its own. Plain-http deployments keep the old names.
+- Sessions last 7 days, and a password change signs out every other session.
+- A pending invite for an existing account is accepted from its link only; Settings → Account
+  lists it with Decline.
+- Unlock cookies issued before this version stop working: tokens are now signed over the
+  page's password hash, so visitors enter the password once more. Changing a page password
+  revokes its tokens.
+- The notifier delivers only to `https://hooks.slack.com/services/...` or `/triggers/...`.
+  A channel pointing at a Slack-compatible endpoint (Mattermost, Discord `/slack`) is marked
+  failed, not sent.
+- Custom domains that are platform hosts are refused. `web` reads `STATUS_PAGE_ROOT_DOMAIN`
+  (optional), `NEXT_PUBLIC_STATUS_PAGE_URL`, `AUTH_URL` and `NEXT_PUBLIC_API_URL` for this.
+  With `STATUS_PAGE_ROOT_DOMAIN` unset the root check is skipped, but anything equal to or
+  under the `NEXT_PUBLIC_STATUS_PAGE_URL` host is still refused.
+
+### Proxy headers
+
+- **Client IP.** Login, signup and invite rate limits key on one header, chosen by deploy
+  target: `x-vercel-forwarded-for` on Vercel (`VERCEL` set), `fly-client-ip` on Fly
+  (`FLY_APP_NAME` set), otherwise the **last** hop of `x-forwarded-for`. `web` must sit
+  behind a proxy that appends or overwrites it (Caddy, an ingress). With no proxy every
+  visitor shares one `unknown` bucket (signup: 5/hour in total).
+- **HSTS.** `web`, `status-page` and `marketing` send `max-age=63072000` only in production
+  builds and only when the request carries `X-Forwarded-Proto: https`, so the proxy must set
+  it (Caddy and Vercel do). `api` does the same when `NODE_ENV=production`; no env var.
+- **`HSTS_INCLUDE_SUBDOMAINS=true`** adds `includeSubDomains` on `web` and `marketing`, never
+  on `status-page` or `api`. It is read at build time (Docker: `--build-arg`). Off by
+  default: on a shared root domain it pins every sibling host to HTTPS for two years.
+- **CSP.** The `status-page` `connect-src` is `'self'` only. The browser reaches the API
+  through the same-origin `/api/history` route. `NEXT_PUBLIC_API_URL` on `status-page` is read
+  at runtime and used only for the footer RSS link.
 
 ### Migrations
 
@@ -121,8 +191,12 @@ Only affected apps deploy; each filter covers its dependency closure, so `packag
 three apps and `bun.lock` hits everything.
 
 Secrets: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID_{MARKETING,STATUS_PAGE,WEB,API}`,
-`DATABASE_URL`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`. The runner needs to reach both databases — if ClickHouse is
-on a private VM, migrate from somewhere that can.
+`DATABASE_URL`, `CLICKHOUSE_URL`, `CLICKHOUSE_ADMIN_USER`, `CLICKHOUSE_ADMIN_PASSWORD`,
+`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`. The runner needs to reach both databases — if
+ClickHouse is on a private VM, migrate from somewhere that can.
+
+Actions are pinned to commit SHAs and the Vercel CLI to an exact version; bump both by hand.
+The workflow token is read-only (`permissions: contents: read`).
 
 ## Keeping the status page warm
 
@@ -177,6 +251,19 @@ and **every** subdomain falls through to the default page instead of 404ing.
 Slugs are checked against `packages/db/src/reserved-slugs.ts` so nobody can register `app`,
 `api` or `mail` and own that hostname.
 
+### Which host header is trusted
+
+The hostname picks the tenant, so a visitor must not be able to choose it.
+
+- Default: the status page reads `Host` and ignores `X-Forwarded-Host`.
+- On Vercel (`VERCEL` is set by the platform): `X-Forwarded-Host` is used; Vercel overwrites it.
+- `TRUST_PROXY=true` on `status-page`: `X-Forwarded-Host` is used. Set it only behind a proxy
+  that rewrites `Host` **and** overwrites `X-Forwarded-Host` on every request. If the proxy
+  merely passes the client's header through, anyone can render another tenant's page under
+  your hostname.
+
+Most proxies (Caddy, nginx ingress, ALB) preserve `Host`, so leave it unset.
+
 ## ClickHouse
 
 Probe results only; everything relational stays in Postgres. A row costs ~2 bytes against ~326
@@ -197,8 +284,9 @@ One append-only table, ~250 KB/day at four monitors across five regions. A 1 GB 
   couldn't run locally.
 - **ClickHouse Cloud** has no permanent free tier.
 
-No auth by default. Local compose leaves it that way because it isn't exposed; anything
-reachable needs a password and an allowlist.
+Local compose leaves the admin account (`default`) without a password because the port is
+bound to loopback; the apps still connect as the limited `om_app`. Anything reachable needs
+a password on both accounts and TLS in front.
 
 ## Notifier scheduling
 
@@ -259,6 +347,19 @@ count; Fly's smallest machine is fine.
 regions are ~$2/month each on Fly, which is what openstatus pays. Starting with one is fine —
 `regionPolicy` defaults to `any`, so adding regions later doesn't change existing monitors.
 
+**Private targets are refused.** A checker will not connect to loopback, RFC1918, CGNAT, ULA,
+link-local or cloud-metadata addresses — on the first hop, after a redirect, or when a public
+name resolves there — and the probe fails with `target address is not allowed (private or
+link-local)`. DNS monitors fail when any answer is non-public.
+
+- Shared locations: leave `CHECKER_ALLOW_PRIVATE_TARGETS` unset. With it on, any tenant can
+  probe whatever that machine can reach.
+- A private location on your own network, monitoring your own internal services: set
+  `CHECKER_ALLOW_PRIVATE_TARGETS=true` on that checker only. Link-local and metadata
+  (`169.254.0.0/16`, `fe80::/10`) stay blocked even then.
+- A monitor assigned to both kinds fails on the shared one and passes on the private one.
+- Probes ignore `HTTP_PROXY`/`HTTPS_PROXY`.
+
 To verify a region, watch **Last seen** on the probe locations page; it should tick within one
 check interval. `401 unauthorized` in the checker log means the token doesn't match a location,
 almost always a truncated paste.
@@ -286,8 +387,8 @@ container, no volume, and `deploy/fly/checker.fly.toml` already exists.
 
 ClickHouse is fronted by Caddy, which gets a Let's Encrypt certificate for
 `CLICKHOUSE_HOSTNAME` on first start — point an A record at the box and open 80/443. Then set
-`CLICKHOUSE_URL=https://<that hostname>` plus `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` on
-the `web` and `api` Vercel projects.
+`CLICKHOUSE_URL=https://<that hostname>` plus `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD` —
+the app account, not the admin one — on the `web` and `api` Vercel projects.
 
 TLS isn't optional here: Vercel has no stable egress IP on Hobby, so you can't allowlist, and
 ClickHouse authenticates with HTTP Basic — over plain HTTP the password crosses the internet
@@ -301,21 +402,48 @@ rest is Docker images and the OS. Don't take a bigger volume or higher VPU for t
 both bill, and on Oracle the "Always Free Eligible" badge is what tells you a config is
 actually free, not the cost estimate.
 
-Port 8123 has to be reachable from Vercel, so firewall it to Vercel's egress plus your own
-address. The password is the floor, not the whole answer.
+Port 8123 is not published: Caddy on 443 is the only way in, and the firewall needs 80/443
+and SSH, nothing else. With no allowlist possible, the password over TLS is the whole gate
+from the internet — which is why Vercel holds only the app account. Keep both passwords
+long and generated.
 
 ## Self-hosting everything
 
 `docker compose up --build` runs the lot, migrations included. Ports and the seed step are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
-For a real deployment on one box:
+That file alone is a **dev stack**: published dev-only secrets, every port on 127.0.0.1, and
+checkers that may probe private addresses. For a real deployment on one box, layer the
+production override on it:
 
-- Replace every default secret: `PROBE_API_KEY`, `AUTH_SECRET`, `PAGE_UNLOCK_SECRET`,
-  `CRON_SECRET`, and the seeded probe tokens.
-- Change the seeded admin password, or skip the seed profile.
-- Set `OPERATOR_EMAILS`.
-- Put TLS in front of `web`, `status-page` and `marketing`.
+```bash
+./deploy/gen-secrets.sh        # then copy the secrets into .env
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+- The override requires `AUTH_SECRET`, `PROBE_API_KEY`, `PAGE_UNLOCK_SECRET`, `CRON_SECRET`,
+  `CLICKHOUSE_ADMIN_PASSWORD`, `CLICKHOUSE_PASSWORD`, `AUTH_URL`,
+  `NEXT_PUBLIC_STATUS_PAGE_URL` and `NEXT_PUBLIC_API_URL` and stops compose when one is
+  missing. It has no defaults. The three URLs are the public origins of `web`,
+  `status-page` and `api`; a tenant cannot claim any of those hosts as a custom domain.
+- `STATUS_PAGE_ROOT_DOMAIN` defaults to `openmonitor.app` on both `api` and `web`. Set it to
+  your own root if pages are served at `<slug>.<root>`; otherwise the default is harmless.
+- It unpublishes Postgres, ClickHouse, wsproxy and the notifier, and turns
+  `CHECKER_ALLOW_PRIVATE_TARGETS` off. Leave it off unless every workspace is yours.
+- Don't add `--profile multi-region`: those checkers are a dev aid and authenticate with
+  tokens published in the base file.
+- `CLICKHOUSE_ADMIN_PASSWORD` goes on ClickHouse's `default` account, which only migrate
+  uses; the apps connect as `om_app` with `CLICKHOUSE_PASSWORD`. Both apply to an existing
+  volume on the next `up`.
+- The containers run as a non-root user, and image tags are pinned to exact versions in both
+  compose files and the Dockerfiles — bump them deliberately.
+- The seed profile is disabled here: it creates an admin with a published password and probe
+  locations with published tokens. Create the admin with the `bootstrap` script above, mint
+  a token under Settings → Probe locations, put it in `.env` as `PROBE_TOKEN` and re-run
+  `up -d`. The checker restarts in a loop until then.
+- Set `OPERATOR_EMAILS`, or nobody can manage shared locations or open Settings → System.
+- App ports stay on loopback. Put a TLS reverse proxy in front of `web`, `api`,
+  `status-page` and `marketing`.
 - Keep `NOTIFIER_POLL=on` and `RETENTION_ENABLED=on` — containers stay resident and schedule
   themselves.
 

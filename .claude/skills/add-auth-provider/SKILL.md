@@ -70,6 +70,10 @@ action. Pattern:
 </form>
 ```
 
+The admin CSP sets `form-action 'self'`, and without JavaScript that form posts and is then
+redirected to the IdP, which the browser blocks. Add the IdP's origin (e.g.
+`https://oauth.id.jumpcloud.com`) to `form-action` in `apps/web/src/lib/csp.ts`.
+
 ## 5. Role assignment for new users
 
 By default, Auth.js will create a `users` row for SSO sign-ups with `role: "viewer"`. The

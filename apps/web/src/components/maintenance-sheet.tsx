@@ -13,6 +13,7 @@ import {
   SheetTrigger,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS } from "@openmonitor/validators";
 import { PlusIcon } from "lucide-react";
 import { MonitorMultiSelect } from "./monitor-multi-select";
 
@@ -46,7 +47,13 @@ export function MaintenanceSheet({
         <form action={action} className="flex flex-col gap-3 overflow-y-auto pb-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="title">Title</Label>
-            <Input id="title" name="title" required placeholder="DB migration…" />
+            <Input
+              id="title"
+              name="title"
+              required
+              maxLength={LIMITS.title}
+              placeholder="DB migration…"
+            />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="description">Message</Label>
@@ -54,6 +61,7 @@ export function MaintenanceSheet({
               id="description"
               name="description"
               rows={3}
+              maxLength={LIMITS.longText}
               placeholder="Markdown supported"
             />
           </div>
@@ -76,6 +84,7 @@ export function MaintenanceSheet({
                 id="recurrenceRule"
                 name="recurrenceRule"
                 placeholder="FREQ=WEEKLY;BYDAY=TU"
+                maxLength={LIMITS.recurrenceRule}
                 className="font-mono text-xs"
               />
             </div>

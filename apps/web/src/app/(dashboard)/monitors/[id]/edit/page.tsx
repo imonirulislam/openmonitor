@@ -24,7 +24,7 @@ import {
   updateMonitorSchedule,
 } from "~/lib/actions/monitors";
 import { monitorIdFrom } from "~/lib/resolve-entity";
-import { getCurrentWorkspaceId } from "~/lib/workspace";
+import { canEdit, getCurrentWorkspace } from "~/lib/workspace";
 
 const INTERVAL_OPTIONS = [
   { value: 30, label: "30s" },
@@ -38,12 +38,14 @@ const INTERVAL_OPTIONS = [
 
 export default async function EditMonitorPage({ params }: { params: Promise<{ id: string }> }) {
   const { id: idOrSlug } = await params;
-  const workspaceId = await getCurrentWorkspaceId();
+  const { workspaceId, role } = await getCurrentWorkspace();
+  // The form carries request headers and body, which can hold credentials.
+  if (!canEdit(role)) notFound();
   const id = await monitorIdFrom(idOrSlug, workspaceId);
   const [monitor] = await db()
     .select()
     .from(schema.monitors)
-    .where(eq(schema.monitors.id, id))
+    .where(and(eq(schema.monitors.id, id), eq(schema.monitors.workspaceId, workspaceId)))
     .limit(1);
   if (!monitor) notFound();
 

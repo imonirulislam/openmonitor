@@ -18,6 +18,7 @@ import {
   CogIcon,
   GaugeIcon,
   HeartPulseIcon,
+  type LucideIcon,
   PanelTopIcon,
   ScanEyeIcon,
   WrenchIcon,
@@ -28,7 +29,15 @@ import { usePathname } from "next/navigation";
 import { type SessionUser, UserMenu } from "~/components/user-menu";
 import { type WorkspaceOption, WorkspaceSwitcher } from "~/components/workspace-switcher";
 
-const NAV = [
+type NavItem = {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  exact?: boolean;
+  adminOnly?: boolean;
+};
+
+const NAV: { label: string; items: NavItem[] }[] = [
   {
     label: "Monitoring",
     items: [
@@ -49,7 +58,7 @@ const NAV = [
   {
     label: "Workspace",
     items: [
-      { href: "/audit-logs", label: "Audit logs", icon: ScanEyeIcon },
+      { href: "/audit-logs", label: "Audit logs", icon: ScanEyeIcon, adminOnly: true },
       { href: "/settings", label: "Settings", icon: CogIcon },
     ],
   },
@@ -67,6 +76,7 @@ export function AppSidebar({
   const pathname = usePathname();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const collapsed = state === "collapsed";
+  const isAdmin = current?.role === "admin";
 
   return (
     <Sidebar>
@@ -81,6 +91,7 @@ export function AppSidebar({
             {i === 0 ? null : <SidebarGroupDivider />}
             <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
             {group.items.map((item) => {
+              if (item.adminOnly && !isAdmin) return null;
               const Icon = item.icon;
               const isActive = item.exact
                 ? pathname === item.href

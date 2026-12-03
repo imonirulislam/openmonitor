@@ -35,7 +35,7 @@ export async function MonitorDetailPageView({
   backHref: string;
 }) {
   const cookieStore = await cookies();
-  const unlock = cookieStore.get(unlockCookieName({ workspace, page, host }))?.value;
+  const unlock = cookieStore.get(await unlockCookieName({ workspace, page, host }))?.value;
 
   let summary;
   try {
@@ -128,7 +128,7 @@ export async function MonitorDetailPageView({
         }}
         initialHistory={initialHistory}
         incidentCount={monitorIncidents.length}
-        scope={{ workspace, page, host, unlock }}
+        scope={{ workspace, page }}
       />
 
       <Card className="p-5">

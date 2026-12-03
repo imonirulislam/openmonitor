@@ -30,10 +30,36 @@ source of truth for monitor state and emits events on transitions.
 | `CHECKER_REFRESH_INTERVAL`    | `30s`                    |
 | `CHECKER_DEFAULT_TIMEOUT_MS`  | `10000` (or as duration) |
 | `DATABASE_URL`                | unset — see below        |
+| `CHECKER_ALLOW_PRIVATE_TARGETS` | `false` — see below    |
+| `CHECKER_REQUIRE_HTTPS`       | unset — see below        |
 
 `PROBE_TOKEN` is the whole identity: the region is a property of the token, resolved
 server-side. Get one from Settings → Probe locations; it's shown once, because only its
 SHA-256 hash is stored. A lost token is rotated, not recovered.
+
+`API_URL` over `http://` sends the token and every result in the clear. The checker logs a
+warning at start when the host is not loopback or a single-label name (a compose or
+same-namespace service); `CHECKER_REQUIRE_HTTPS=1` turns the warning into a fatal.
+
+## Target guard (SSRF)
+
+Monitor targets are tenant input, so `netguard.go` decides what a probe may reach.
+
+- Default: loopback, RFC1918, CGNAT, ULA, link-local, multicast, NAT64/6to4 and reserved
+  ranges are refused with `target address is not allowed (private or link-local)`.
+- `CHECKER_ALLOW_PRIVATE_TARGETS=true` opens the private ranges. Set it on a private
+  location or a self-host (the root `docker-compose.yml` does); never on the shared fleet.
+- Link-local (`169.254.0.0/16`, `fe80::/10`) and cloud metadata addresses (incl. Azure WireServer `168.63.129.16`) stay blocked
+  even with the flag on.
+- HTTP and TCP check in `net.Dialer.Control`, on the address actually connected to. That is
+  the only place that covers redirect hops and DNS rebinding — don't move it to a URL or
+  pre-resolve check.
+- DNS probes never dial, so `prober_dns.go` checks on its own: no IP literals or internal
+  names, lookups are rooted (no search domains), and any non-public answer fails the probe.
+- Probes ignore `HTTP_PROXY`/`HTTPS_PROXY` (`transport.Proxy = nil`); through a proxy the
+  guard would see the proxy's address, not the target's.
+- The API client in `api.go` is deliberately unguarded: `API_URL` is an internal address.
+- Tests reach loopback `httptest` servers by swapping `dialAllowed`.
 
 ## Stdlib only
 

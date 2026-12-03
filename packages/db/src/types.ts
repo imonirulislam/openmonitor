@@ -11,6 +11,7 @@ import type {
   notificationChannels,
   probeLocationMonitors,
   probeLocations,
+  rateLimitAttempts,
   statusPages,
   users,
   workspaceMembers,
@@ -70,3 +71,5 @@ export type MaintenanceStatus = "scheduled" | "in_progress" | "completed" | "can
  * `@openmonitor/notifications` instead of silently drifting from it.
  */
 export type EventType = (typeof eventTypeEnum.enumValues)[number];
+
+export type RateLimitAttempt = InferSelectModel<typeof rateLimitAttempts>;

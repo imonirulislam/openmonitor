@@ -18,10 +18,10 @@ export type { ClickHouseClient };
 export function createChClient(url: string): ClickHouseClient {
   return createClient({
     url,
-    database: process.env.CLICKHOUSE_DATABASE ?? "openmonitor",
-    // Local compose runs with no password. A ClickHouse that anything else can
-    // reach needs one.
-    username: process.env.CLICKHOUSE_USER ?? "default",
+    database: process.env.CLICKHOUSE_DATABASE || "openmonitor",
+    // The app account: SELECT and INSERT on monitor_runs. migrate creates it;
+    // see adminAuth() in schema.ts for the account that runs DDL.
+    username: process.env.CLICKHOUSE_USER || "default",
     password: process.env.CLICKHOUSE_PASSWORD ?? "",
     clickhouse_settings: {
       // ClickHouse writes a part per INSERT and merges them in the background.

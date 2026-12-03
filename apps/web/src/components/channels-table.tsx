@@ -12,7 +12,6 @@ export type ChannelRow = {
   name: string;
   type: string;
   enabled: boolean;
-  webhookUrl: string;
   /** Names of the monitors subscribed, for the Monitors column. */
   monitorNames: string[];
   subscribed: string[];
@@ -21,13 +20,15 @@ export type ChannelRow = {
 export function ChannelsTable({
   rows,
   monitors,
-  updateAction,
-  deleteAction,
+  actions,
 }: {
   rows: ChannelRow[];
   monitors: PickerItem[];
-  updateAction: (formData: FormData) => void | Promise<void>;
-  deleteAction: (id: string) => Promise<void>;
+  /** Null for viewers: no edit or delete controls are rendered. */
+  actions: {
+    update: (formData: FormData) => void | Promise<void>;
+    remove: (id: string) => Promise<void>;
+  } | null;
 }) {
   const columns: ColumnDef<ChannelRow>[] = [
     {
@@ -68,31 +69,34 @@ export function ChannelsTable({
           </span>
         ),
     },
-    {
-      id: "actions",
-      header: "",
-      enableSorting: false,
-      cell: ({ row }) => (
-        <div className="flex items-center justify-end gap-1">
-          <ChannelSheet
-            action={updateAction}
-            channel={{
-              id: row.original.id,
-              name: row.original.name,
-              webhookUrl: row.original.webhookUrl,
-              enabled: row.original.enabled,
-            }}
-            monitors={monitors}
-            subscribed={row.original.subscribed}
-          />
-          <form action={deleteAction.bind(null, row.original.id)}>
-            <Button variant="ghost" size="icon" type="submit" aria-label="Delete">
-              <TrashIcon />
-            </Button>
-          </form>
-        </div>
-      ),
-    },
+    ...(actions
+      ? [
+          {
+            id: "actions",
+            header: "",
+            enableSorting: false,
+            cell: ({ row }) => (
+              <div className="flex items-center justify-end gap-1">
+                <ChannelSheet
+                  action={actions.update}
+                  channel={{
+                    id: row.original.id,
+                    name: row.original.name,
+                    enabled: row.original.enabled,
+                  }}
+                  monitors={monitors}
+                  subscribed={row.original.subscribed}
+                />
+                <form action={actions.remove.bind(null, row.original.id)}>
+                  <Button variant="ghost" size="icon" type="submit" aria-label="Delete">
+                    <TrashIcon />
+                  </Button>
+                </form>
+              </div>
+            ),
+          } satisfies ColumnDef<ChannelRow>,
+        ]
+      : []),
   ];
 
   return (
@@ -101,7 +105,7 @@ export function ChannelsTable({
       columns={columns}
       searchFields={["name"]}
       filterPlaceholder="Filter channels…"
-      emptyMessage="No channels yet. Add one above."
+      emptyMessage={actions ? "No channels yet. Add one above." : "No channels yet."}
       paramScope="ch"
     />
   );

@@ -1,3 +1,4 @@
+import { normalizeRecurrenceRule } from "@openmonitor/validators";
 import { type Context, Hono } from "hono";
 // rrule's main entry is a UMD bundle; named ESM imports fail at runtime.
 // Default-import then destructure to get the actual exports.
@@ -13,23 +14,52 @@ import {
   latencyPercentilesMany,
 } from "@openmonitor/clickhouse";
 import { and, asc, db, desc, eq, gte, inArray, schema, sql } from "@openmonitor/db";
-import { resolveStatusPage } from "../lib/resolve-page";
-import { verifyUnlockToken } from "../lib/unlock-token";
+import { incidentIdsFor, maintenanceIdsFor, pageMonitorIds } from "../lib/page-scope";
+import { type PublicScopeQuery, publicQuery, requestedPage, slugParam } from "../lib/public-query";
+import { gatePage, resolveStatusPage } from "../lib/resolve-page";
 
 export const statusRoutes = new Hono();
 
-/**
- * Pulls an unlock token from either the `Authorization: Bearer <t>` header or
- * the `?unlock=<t>` query param. The status-page server sets it as a query
- * param (simpler than threading custom headers through the api-client).
- */
-function readUnlockToken(c: Context): string | undefined {
-  const auth = c.req.header("authorization");
-  if (auth?.startsWith("Bearer ")) return auth.slice(7);
-  return c.req.query("unlock");
+// rrule walks from dtstart, so even a cheap rule costs one step per period since then.
+const MAX_RECURRENCE_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+
+const MAX_INCIDENTS = 50;
+const MAX_UPDATES_PER_INCIDENT = 20;
+
+function recentUpdates(conn: ReturnType<typeof db>, incidentIds: string[]) {
+  const rankedUpdates = conn
+    .select({
+      incidentId: schema.incidentUpdates.incidentId,
+      status: schema.incidentUpdates.status,
+      message: schema.incidentUpdates.message,
+      createdAt: schema.incidentUpdates.createdAt,
+      fromLatest:
+        sql<number>`row_number() over (partition by ${schema.incidentUpdates.incidentId} order by ${schema.incidentUpdates.createdAt} desc, ${schema.incidentUpdates.id} desc)`.as(
+          "from_latest",
+        ),
+      fromFirst:
+        sql<number>`row_number() over (partition by ${schema.incidentUpdates.incidentId} order by ${schema.incidentUpdates.createdAt} asc, ${schema.incidentUpdates.id} asc)`.as(
+          "from_first",
+        ),
+      total:
+        sql<number>`(count(*) over (partition by ${schema.incidentUpdates.incidentId}))::int`.as(
+          "total",
+        ),
+    })
+    .from(schema.incidentUpdates)
+    .where(inArray(schema.incidentUpdates.incidentId, incidentIds))
+    .as("ranked_updates");
+  return conn
+    .select()
+    .from(rankedUpdates)
+    .where(
+      sql`${rankedUpdates.fromLatest} <= ${MAX_UPDATES_PER_INCIDENT} or ${rankedUpdates.fromFirst} = 1`,
+    )
+    .orderBy(asc(rankedUpdates.createdAt), desc(rankedUpdates.fromLatest));
 }
 
-statusRoutes.get("/v1/status", async (c) => {
+statusRoutes.get("/v1/status", publicQuery, async (c) => {
+  const q = c.req.valid("query");
   const conn = db();
   const recentSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
@@ -37,24 +67,11 @@ statusRoutes.get("/v1/status", async (c) => {
   //   1. ?workspace=<slug>&page=<slug> — explicit pair
   //   2. ?statusPage=<slug>            — page slug across workspaces (back-compat)
   //   3. (nothing)                     — default workspace's default page
-  const workspaceSlug = c.req.query("workspace");
-  const pageSlug = c.req.query("page") ?? c.req.query("statusPage") ?? "default";
-  // The status-page app forwards the original request Host as ?host= so a
-  // custom_domain can win over the (workspace, page) slugs.
-  const host = c.req.query("host");
-
-  const pageRow = await resolveStatusPage(conn, workspaceSlug, pageSlug, host);
-  if (!pageRow || !pageRow.isPublic) {
-    return c.json({ error: "status page not found" }, 404);
-  }
-  if (pageRow.passwordHash) {
-    const token = readUnlockToken(c);
-    if (!token || !verifyUnlockToken(token, pageRow.id)) {
-      // 401 with a discriminator the front-end can use to render the unlock UX.
-      return c.json({ error: "unlock required", requiresPassword: true }, 401);
-    }
-  }
-  const page = pageRow;
+  // The status-page app forwards the original request Host as ?host=. A host
+  // that names a page decides it; slugs sent with it have to agree.
+  const page = await resolveStatusPage(conn, q.workspace, requestedPage(q), q.host);
+  const denied = gatePage(c, page);
+  if (denied || !page) return denied ?? c.json({ error: "status page not found" }, 404);
   const ws = page.workspaceId;
 
   // Components visible on this status page. LEFT JOIN so type='static' rows
@@ -67,6 +84,7 @@ statusRoutes.get("/v1/status", async (c) => {
       id: schema.pageComponents.id,
       type: schema.pageComponents.type,
       surface: schema.pageComponents.surface,
+      monitorId: schema.pageComponents.monitorId,
       monitorSlug: schema.monitors.slug,
       monitorEnabled: schema.monitors.enabled,
       name: schema.pageComponents.name,
@@ -115,31 +133,8 @@ statusRoutes.get("/v1/status", async (c) => {
   // that actually live on this status page. Otherwise a workspace incident
   // affecting monitor X would leak onto every page in the workspace, even
   // pages that don't include X.
-  const pageMonitorIds = visibleComponents
-    .map((c) => c.monitorSlug) // we already have slug; need ids — fetch below
-    // (we don't have ids on componentRows, so look them up via a join)
-    .filter((s): s is string => !!s);
-  const pageMonitorIdRows =
-    pageMonitorIds.length > 0
-      ? await conn
-          .select({ id: schema.monitors.id })
-          .from(schema.monitors)
-          .where(
-            and(eq(schema.monitors.workspaceId, ws), inArray(schema.monitors.slug, pageMonitorIds)),
-          )
-      : [];
-  const pageMonitorIdSet = new Set(pageMonitorIdRows.map((r) => r.id));
-
-  // Subquery returning incident IDs that touch at least one monitor on this
-  // page. Used as the page-scope filter on both active and past incidents.
-  const pageIncidentIdsSubquery = conn
-    .select({ id: schema.incidentMonitors.incidentId })
-    .from(schema.incidentMonitors)
-    .where(
-      pageMonitorIdSet.size > 0
-        ? inArray(schema.incidentMonitors.monitorId, [...pageMonitorIdSet])
-        : sql`false`,
-    );
+  const scopeMonitorIds = await pageMonitorIds(conn, page);
+  const pageIncidentIdsSubquery = incidentIdsFor(conn, scopeMonitorIds);
 
   // Active (non-resolved) incidents — workspace + page-scoped.
   const activeIncidents = await conn
@@ -152,7 +147,8 @@ statusRoutes.get("/v1/status", async (c) => {
         inArray(schema.incidents.id, pageIncidentIdsSubquery),
       ),
     )
-    .orderBy(desc(schema.incidents.startedAt));
+    .orderBy(desc(schema.incidents.startedAt))
+    .limit(MAX_INCIDENTS);
 
   // Past resolved incidents — last 30 days, for the events feed. Same scope.
   const pastIncidents = await conn
@@ -166,25 +162,20 @@ statusRoutes.get("/v1/status", async (c) => {
         inArray(schema.incidents.id, pageIncidentIdsSubquery),
       ),
     )
-    .orderBy(desc(schema.incidents.startedAt));
+    .orderBy(desc(schema.incidents.startedAt))
+    .limit(MAX_INCIDENTS);
 
   const allIncidents = [...activeIncidents, ...pastIncidents];
   const incidentIds = allIncidents.map((i) => i.id);
 
-  // All updates for the involved incidents.
-  const allUpdates =
-    incidentIds.length > 0
-      ? await conn
-          .select()
-          .from(schema.incidentUpdates)
-          .where(inArray(schema.incidentUpdates.incidentId, incidentIds))
-          .orderBy(asc(schema.incidentUpdates.createdAt))
-      : [];
+  // The opening update plus the most recent ones; a long incident is cut in the middle.
+  const allUpdates = incidentIds.length > 0 ? await recentUpdates(conn, incidentIds) : [];
 
   const updatesByIncident = new Map<
     string,
     Array<{ status: string; message: string; createdAt: string }>
   >();
+  const updateCountByIncident = new Map<string, number>();
   for (const u of allUpdates) {
     const list = updatesByIncident.get(u.incidentId) ?? [];
     list.push({
@@ -193,21 +184,41 @@ statusRoutes.get("/v1/status", async (c) => {
       createdAt: u.createdAt.toISOString(),
     });
     updatesByIncident.set(u.incidentId, list);
+    updateCountByIncident.set(u.incidentId, u.total);
   }
 
-  const incidentMonitorRows = await conn
-    .select({
-      incidentId: schema.incidentMonitors.incidentId,
-      slug: schema.monitors.slug,
-      name: schema.monitors.name,
-    })
-    .from(schema.incidentMonitors)
-    .innerJoin(schema.monitors, eq(schema.monitors.id, schema.incidentMonitors.monitorId));
+  // `affected` names only monitors this page shows, under the name the page gives them.
+  const affectedByMonitorId = new Map<string, { slug: string; name: string }>();
+  for (const c of visibleComponents) {
+    if (c.type !== "monitor" || !c.monitorId || !c.monitorSlug) continue;
+    if (!affectedByMonitorId.has(c.monitorId)) {
+      affectedByMonitorId.set(c.monitorId, { slug: c.monitorSlug, name: c.name });
+    }
+  }
+  const affectedMonitorIds = scopeMonitorIds.filter((id) => affectedByMonitorId.has(id));
+
+  const incidentMonitorRows =
+    incidentIds.length > 0 && affectedMonitorIds.length > 0
+      ? await conn
+          .select({
+            incidentId: schema.incidentMonitors.incidentId,
+            monitorId: schema.incidentMonitors.monitorId,
+          })
+          .from(schema.incidentMonitors)
+          .where(
+            and(
+              inArray(schema.incidentMonitors.incidentId, incidentIds),
+              inArray(schema.incidentMonitors.monitorId, affectedMonitorIds),
+            ),
+          )
+      : [];
 
   const monitorsByIncident = new Map<string, Array<{ slug: string; name: string }>>();
   for (const r of incidentMonitorRows) {
+    const monitor = affectedByMonitorId.get(r.monitorId);
+    if (!monitor) continue;
     const list = monitorsByIncident.get(r.incidentId) ?? [];
-    list.push({ slug: r.slug, name: r.name });
+    list.push(monitor);
     monitorsByIncident.set(r.incidentId, list);
   }
 
@@ -222,19 +233,12 @@ statusRoutes.get("/v1/status", async (c) => {
       resolvedAt: i.resolvedAt?.toISOString() ?? null,
       affected: monitorsByIncident.get(i.id) ?? [],
       updates,
+      updateCount: updateCountByIncident.get(i.id) ?? updates.length,
       latestUpdate: updates[updates.length - 1]?.message ?? null,
     };
   };
 
-  // Page-scope subquery for maintenance — same logic as incidents.
-  const pageMaintenanceIdsSubquery = conn
-    .select({ id: schema.maintenanceMonitors.maintenanceId })
-    .from(schema.maintenanceMonitors)
-    .where(
-      pageMonitorIdSet.size > 0
-        ? inArray(schema.maintenanceMonitors.monitorId, [...pageMonitorIdSet])
-        : sql`false`,
-    );
+  const pageMaintenanceIdsSubquery = maintenanceIdsFor(conn, scopeMonitorIds);
 
   // Active + scheduled/in-progress maintenance for banner; past completed for feed.
   // Recurrence: rows with a recurrenceRule are kept regardless of endsAt because
@@ -266,19 +270,29 @@ statusRoutes.get("/v1/status", async (c) => {
     )
     .orderBy(desc(schema.maintenances.endsAt));
 
-  const maintenanceMonitorRows = await conn
-    .select({
-      maintenanceId: schema.maintenanceMonitors.maintenanceId,
-      slug: schema.monitors.slug,
-      name: schema.monitors.name,
-    })
-    .from(schema.maintenanceMonitors)
-    .innerJoin(schema.monitors, eq(schema.monitors.id, schema.maintenanceMonitors.monitorId));
+  const maintenanceIds = [...upcomingMaintenance, ...pastMaintenance].map((m) => m.id);
+  const maintenanceMonitorRows =
+    maintenanceIds.length > 0 && affectedMonitorIds.length > 0
+      ? await conn
+          .select({
+            maintenanceId: schema.maintenanceMonitors.maintenanceId,
+            monitorId: schema.maintenanceMonitors.monitorId,
+          })
+          .from(schema.maintenanceMonitors)
+          .where(
+            and(
+              inArray(schema.maintenanceMonitors.maintenanceId, maintenanceIds),
+              inArray(schema.maintenanceMonitors.monitorId, affectedMonitorIds),
+            ),
+          )
+      : [];
 
   const monitorsByMaintenance = new Map<string, Array<{ slug: string; name: string }>>();
   for (const r of maintenanceMonitorRows) {
+    const monitor = affectedByMonitorId.get(r.monitorId);
+    if (!monitor) continue;
     const list = monitorsByMaintenance.get(r.maintenanceId) ?? [];
-    list.push({ slug: r.slug, name: r.name });
+    list.push(monitor);
     monitorsByMaintenance.set(r.maintenanceId, list);
   }
 
@@ -299,12 +313,17 @@ statusRoutes.get("/v1/status", async (c) => {
       expanded.push({ ...m, occurrenceId: m.id });
     }
     if (!m.recurrenceRule) continue;
+    // Rows written before the rule was validated: only the cheap allowlisted
+    // shape reaches rrule, in the validator's canonical spelling.
+    const safeRule = normalizeRecurrenceRule(m.recurrenceRule);
+    if (!safeRule || now - m.startsAt.getTime() > MAX_RECURRENCE_AGE_MS) continue;
     try {
-      const rule = rrulestr(m.recurrenceRule, { dtstart: m.startsAt });
+      const rule = rrulestr(safeRule, { dtstart: m.startsAt });
       const cap = m.recurrenceUntil
         ? new Date(Math.min(horizonDate.getTime(), m.recurrenceUntil.getTime()))
         : horizonDate;
-      const occurrences = rule.between(new Date(now), cap, true).slice(0, MAX_PROJECTED);
+      if (cap.getTime() < now) continue;
+      const occurrences = rule.between(new Date(now), cap, true, (_d, i) => i < MAX_PROJECTED);
       const durationMs = m.endsAt.getTime() - m.startsAt.getTime();
       for (const start of occurrences) {
         if (start.getTime() <= m.startsAt.getTime()) continue;
@@ -342,6 +361,7 @@ statusRoutes.get("/v1/status", async (c) => {
       homepageUrl: page.homepageUrl,
       contactUrl: page.contactUrl,
       showAttribution: page.showAttribution,
+      protected: page.passwordHash !== null,
     },
     components: visibleComponents.map((c) => ({
       id: c.id,
@@ -390,26 +410,14 @@ type DayEvent = {
  * Shared preamble for the history endpoints: window, timezone, page lookup and
  * the unlock check. Returns a response instead of a context when access fails.
  */
-async function historyRequest(c: Context) {
-  const days = Math.min(Math.max(Number(c.req.query("days") ?? 90), 1), 180);
-  const tz = isValidIanaTz(c.req.query("tz")) ? (c.req.query("tz") as string) : "UTC";
+async function historyRequest(c: Context, q: PublicScopeQuery) {
   const conn = db();
-  const page = await resolveStatusPage(
-    conn,
-    c.req.query("workspace"),
-    c.req.query("page") ?? c.req.query("statusPage") ?? "default",
-    c.req.query("host"),
-  );
-  if (!page || !page.isPublic) {
-    return { denied: c.json({ error: "status page not found" }, 404) } as const;
+  const page = await resolveStatusPage(conn, q.workspace, requestedPage(q), q.host);
+  const denied = gatePage(c, page);
+  if (denied || !page) {
+    return { denied: denied ?? c.json({ error: "status page not found" }, 404) } as const;
   }
-  if (page.passwordHash) {
-    const token = readUnlockToken(c);
-    if (!token || !verifyUnlockToken(token, page.id)) {
-      return { denied: c.json({ error: "unlock required", requiresPassword: true }, 401) } as const;
-    }
-  }
-  return { conn, page, days, tz } as const;
+  return { conn, page, days: q.days, tz: q.tz } as const;
 }
 
 /**
@@ -603,21 +611,12 @@ async function buildHistories(
 
 // Registered before the `:slug` routes so a monitor slugged "history" can't
 // shadow it.
-statusRoutes.get("/v1/monitors/history", async (c) => {
-  const ctx = await historyRequest(c);
+statusRoutes.get("/v1/monitors/history", publicQuery, async (c) => {
+  const q = c.req.valid("query");
+  const ctx = await historyRequest(c, q);
   if ("denied" in ctx) return ctx.denied;
   const { conn, page, days, tz } = ctx;
-
-  // No cap on the list: page_components already bounds it to one page's
-  // monitors, and truncating here would blank out rows with no error.
-  const slugs = [
-    ...new Set(
-      (c.req.query("slugs") ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
-  ];
+  const slugs = q.slugs;
 
   const monitors = await monitorsOnPage(conn, page, slugs);
   // Preserve the caller's order so it can zip the response against its list.
@@ -627,12 +626,14 @@ statusRoutes.get("/v1/monitors/history", async (c) => {
   return c.json({ monitors: await buildHistories(conn, page.workspaceId, ordered, days, tz), tz });
 });
 
-statusRoutes.get("/v1/monitors/:slug/history", async (c) => {
-  const ctx = await historyRequest(c);
+statusRoutes.get("/v1/monitors/:slug/history", publicQuery, async (c) => {
+  const slug = slugParam.safeParse(c.req.param("slug"));
+  if (!slug.success) return c.json({ error: "monitor not found" }, 404);
+  const ctx = await historyRequest(c, c.req.valid("query"));
   if ("denied" in ctx) return ctx.denied;
   const { conn, page, days, tz } = ctx;
 
-  const [monitor] = await monitorsOnPage(conn, page, [c.req.param("slug")]);
+  const [monitor] = await monitorsOnPage(conn, page, [slug.data]);
   if (!monitor) return c.json({ error: "monitor not found" }, 404);
 
   const [history] = await buildHistories(conn, page.workspaceId, [monitor], days, tz);
@@ -640,20 +641,12 @@ statusRoutes.get("/v1/monitors/:slug/history", async (c) => {
 });
 
 // Registered before the `:slug` routes, same as the history batch.
-statusRoutes.get("/v1/monitors/latency", async (c) => {
-  const ctx = await historyRequest(c);
+statusRoutes.get("/v1/monitors/latency", publicQuery, async (c) => {
+  const q = c.req.valid("query");
+  const ctx = await historyRequest(c, q);
   if ("denied" in ctx) return ctx.denied;
   const { conn, page } = ctx;
-  const hours = Math.min(Math.max(Number(c.req.query("hours") ?? 24), 1), 168);
-
-  const slugs = [
-    ...new Set(
-      (c.req.query("slugs") ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
-  ];
+  const { hours, slugs } = q;
   const monitors = await monitorsOnPage(conn, page, slugs);
   const bySlug = new Map(monitors.map((m) => [m.slug, m]));
   const ordered = slugs.map((s) => bySlug.get(s)).filter((m) => m !== undefined);
@@ -679,25 +672,18 @@ statusRoutes.get("/v1/monitors/latency", async (c) => {
   });
 });
 
-statusRoutes.get("/v1/monitors/:slug/latency", async (c) => {
-  const slug = c.req.param("slug");
+statusRoutes.get("/v1/monitors/:slug/latency", publicQuery, async (c) => {
+  const parsedSlug = slugParam.safeParse(c.req.param("slug"));
+  if (!parsedSlug.success) return c.json({ error: "monitor not found" }, 404);
+  const slug = parsedSlug.data;
+  const q = c.req.valid("query");
   // Default 24h window, configurable up to 7 days. ~10-minute buckets are
   // hard-coded — they match the admin chart and keep the response payload
   // small enough to render server-side without pagination.
-  const hours = Math.min(Math.max(Number(c.req.query("hours") ?? 24), 1), 168);
-  const workspaceSlug = c.req.query("workspace");
-  const pageSlug = c.req.query("page") ?? c.req.query("statusPage") ?? "default";
-  const host = c.req.query("host");
-  const conn = db();
-
-  const page = await resolveStatusPage(conn, workspaceSlug, pageSlug, host);
-  if (!page || !page.isPublic) return c.json({ error: "status page not found" }, 404);
-  if (page.passwordHash) {
-    const token = readUnlockToken(c);
-    if (!token || !verifyUnlockToken(token, page.id)) {
-      return c.json({ error: "unlock required", requiresPassword: true }, 401);
-    }
-  }
+  const ctx = await historyRequest(c, q);
+  if ("denied" in ctx) return ctx.denied;
+  const { conn, page } = ctx;
+  const { hours } = q;
 
   const [monitor] = await conn
     .select({
@@ -728,11 +714,3 @@ statusRoutes.get("/v1/monitors/:slug/latency", async (c) => {
     buckets: result,
   });
 });
-
-function isValidIanaTz(tz: string | undefined): boolean {
-  if (!tz) return false;
-  // Cheap allow-list pattern: "Region/City" or simple names like "UTC" / "GMT".
-  // Full validation happens in Postgres when the query runs — invalid names
-  // throw and the request 500s, which is fine.
-  return /^[A-Za-z_]+(\/[A-Za-z_+-]+)*$/.test(tz);
-}

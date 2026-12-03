@@ -81,6 +81,8 @@ export const users = pgTable(
     role: userRoleEnum("role").notNull().default("viewer"),
     isActive: boolean("is_active").notNull().default(true),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    // Sessions signed in before this are refused. Set from the app clock, not SQL now().
+    sessionsValidAfter: timestamp("sessions_valid_after", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -188,9 +190,8 @@ export const statusPages = pgTable(
     // the public app falls back to the default favicon. Separate from
     // logoUrl so admins can have a small icon and a larger header logo.
     iconUrl: text("icon_url"),
-    // Brand color stored as a CSS color string (hex or oklch). Rendered into a
-    // <style> on the public page; no validation beyond a length cap because
-    // the column is admin-set, not user input.
+    // Tenant input, rendered into a <style> on the public page. Rows predate the
+    // write-side rules, so the sink re-checks with isCssColor / escapeStyleText.
     primaryColor: varchar("primary_color", { length: 64 }),
     customCss: text("custom_css"),
     // Optional links shown on the public page chrome:
@@ -900,6 +901,25 @@ export const scheduledTaskRuns = pgTable("scheduled_task_runs", {
   lastResult: jsonb("last_result").$type<Record<string, number>>(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ---------------------------------------------------------------------------
+// Rate limiting
+// ---------------------------------------------------------------------------
+
+// Fixed-window attempt counters, written by hitRateLimit(). `key` is a SHA-256
+// of the caller's bucket name, so no email or IP is stored.
+export const rateLimitAttempts = pgTable(
+  "rate_limit_attempts",
+  {
+    key: text("key").notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: integer("count").notNull().default(1),
+  },
+  (t) => [
+    primaryKey({ columns: [t.key, t.windowStart] }),
+    index("rate_limit_attempts_window_idx").on(t.windowStart),
+  ],
+);
 
 export const notificationChannelsRelations = relations(notificationChannels, ({ many }) => ({
   monitors: many(monitorChannels),

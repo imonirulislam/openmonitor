@@ -10,8 +10,13 @@
 # same CLICKHOUSE_PASSWORD on the VM and every project that queries it. The
 # table at the end says where each one goes.
 #
+# ClickHouse has two accounts. CLICKHOUSE_ADMIN_* runs migrate and nothing else;
+# CLICKHOUSE_USER/PASSWORD is the app account migrate creates, limited to SELECT
+# and INSERT on monitor_runs.
+#
 # Re-running overwrites the file and rotates everything. Don't, unless you mean
-# to: rotating CLICKHOUSE_PASSWORD without updating the VM breaks every query.
+# to: rotating CLICKHOUSE_ADMIN_PASSWORD without updating the VM breaks migrate,
+# and a new CLICKHOUSE_PASSWORD takes effect only after migrate has run.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -31,8 +36,10 @@ AUTH_SECRET=$(gen)
 PROBE_API_KEY=$(gen)
 PAGE_UNLOCK_SECRET=$(gen)
 CRON_SECRET=$(gen)
+CLICKHOUSE_ADMIN_USER=openmonitor
+CLICKHOUSE_ADMIN_PASSWORD=$(gen)
+CLICKHOUSE_USER=om_app
 CLICKHOUSE_PASSWORD=$(gen)
-CLICKHOUSE_USER=openmonitor
 EOF
 chmod 600 "$OUT"
 echo "Wrote $OUT (chmod 600)"
@@ -40,7 +47,7 @@ echo "Wrote $OUT (chmod 600)"
 if [ "${1:-}" = "--gh" ] || [ "${2:-}" = "--gh" ]; then
   # shellcheck disable=SC1090
   set -a && . "./$OUT" && set +a
-  for n in CLICKHOUSE_USER CLICKHOUSE_PASSWORD; do
+  for n in CLICKHOUSE_ADMIN_USER CLICKHOUSE_ADMIN_PASSWORD CLICKHOUSE_USER CLICKHOUSE_PASSWORD; do
     gh secret set "$n" --body "${!n}" && echo "  gh secret: $n"
   done
   echo "VERCEL_*, DATABASE_URL and CLICKHOUSE_URL are yours to add — see below."
@@ -54,6 +61,8 @@ AUTH_SECRET           web
 PROBE_API_KEY         web, api
 PAGE_UNLOCK_SECRET    api
 CRON_SECRET           api        (notifier too, if you ever run it serverless)
+CLICKHOUSE_ADMIN_USER      GitHub, deploy/vm/.env   (migrate only, never an app)
+CLICKHOUSE_ADMIN_PASSWORD  GitHub, deploy/vm/.env
 CLICKHOUSE_USER       web, api, GitHub, deploy/vm/.env
 CLICKHOUSE_PASSWORD   web, api, GitHub, deploy/vm/.env
 

@@ -7,15 +7,17 @@
     "dev": "next dev --port 5003 --turbo",
     "build": "next build",
     "start": "next start --port 5003",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   },
   "dependencies": {
     "@openmonitor/api-client": "workspace:*",
     "@openmonitor/ui": "workspace:*",
+    "@openmonitor/validators": "workspace:*",
     "date-fns": "^4.1.0",
     "dotenv": "^16.4.5",
     "lucide-react": "^0.460.0",
-    "next": "^15.0.3",
+    "next": "^15.5.29",
     "next-themes": "^0.4.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -23,6 +25,7 @@
   "devDependencies": {
     "@openmonitor/tsconfig": "workspace:*",
     "@tailwindcss/postcss": "^4.0.0",
+    "@types/bun": "^1.3.14",
     "@types/node": "^20.16.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

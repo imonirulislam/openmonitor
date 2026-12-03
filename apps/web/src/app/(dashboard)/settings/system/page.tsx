@@ -9,12 +9,12 @@ import {
   SectionHeader,
   SectionTitle,
   Separator,
-  withToastRedirect,
 } from "@openmonitor/ui";
-import { redirect } from "next/navigation";
-import { auth } from "~/auth";
+import { notFound } from "next/navigation";
 import { CheckerTelemetryTable } from "~/components/checker-telemetry-table";
 import { runRetentionAction } from "~/lib/actions/system";
+import { isOperator } from "~/lib/operator";
+import { getCurrentWorkspace } from "~/lib/workspace";
 
 const API_URL = process.env.API_URL ?? "http://localhost:5002";
 const PROBE_API_KEY = process.env.PROBE_API_KEY ?? "";
@@ -74,14 +74,9 @@ async function fetchSystem<T>(path: string): Promise<T | null> {
 }
 
 export default async function SystemPage() {
-  // Admin-only screen. Editors and viewers get bounced to the
-  // settings index. We don't have a dedicated `requireAdmin()` helper yet,
-  // so this is gated inline.
-  const session = await auth();
-  if (!session?.user) redirect("/login");
-  if (session.user.role !== "admin") {
-    redirect(withToastRedirect("/settings", "Admin role required for System settings", "error"));
-  }
+  // Every tenant's monitors show up here, so a workspace role is not enough.
+  const ws = await getCurrentWorkspace();
+  if (!isOperator(ws.email)) notFound();
 
   const [retention, checker] = await Promise.all([
     fetchSystem<RetentionResp>("/v1/system/scheduler"),

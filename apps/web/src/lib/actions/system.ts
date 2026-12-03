@@ -3,22 +3,20 @@
 import { withToastRedirect } from "@openmonitor/ui";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { isOperator } from "~/lib/operator";
 import { getCurrentWorkspace } from "~/lib/workspace";
 
 const API_URL = process.env.API_URL ?? "http://localhost:5002";
 const PROBE_API_KEY = process.env.PROBE_API_KEY ?? "";
 
 /**
- * Trigger a manual retention sweep. Admin-only — the API endpoint itself
- * is gated by `PROBE_API_KEY`, but we still gate at the form action layer
- * so a non-admin who somehow lands on the System page can't fire the
- * sweep through DevTools.
+ * Trigger a manual retention sweep. The sweep covers every tenant, so it takes
+ * an instance operator; a workspace role says nothing about the deployment.
  */
 export async function runRetentionAction() {
   const ws = await getCurrentWorkspace();
-  if (ws.role !== "admin") {
-    redirect(withToastRedirect("/settings/system", "Admin role required", "error"));
-  }
+  if (!isOperator(ws.email)) throw new Error("forbidden: instance operator required");
+
   const res = await fetch(`${API_URL}/v1/system/scheduler/run`, {
     method: "POST",
     headers: { authorization: `Bearer ${PROBE_API_KEY}` },
@@ -27,19 +25,18 @@ export async function runRetentionAction() {
   if (!res.ok) {
     redirect(withToastRedirect("/settings/system", `Sweep failed: ${res.status}`, "error"));
   }
-  const body = (await res.json()) as {
-    monitorRunsDeleted: number;
-    eventsDeleted: number;
-    error?: string;
-  };
+  const body = (await res.json()) as { eventsDeleted?: number; error?: string };
   revalidatePath("/settings/system");
   if (body.error) {
-    redirect(withToastRedirect("/settings/system", `Sweep error: ${body.error}`, "error"));
+    console.error("retention sweep failed:", body.error);
+    redirect(
+      withToastRedirect("/settings/system", "Sweep failed. See the API logs for details.", "error"),
+    );
   }
   redirect(
     withToastRedirect(
       "/settings/system",
-      `Sweep finished: deleted ${body.monitorRunsDeleted} runs, ${body.eventsDeleted} events.`,
+      `Sweep finished: deleted ${Number(body.eventsDeleted ?? 0)} events.`,
     ),
   );
 }

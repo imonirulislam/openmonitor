@@ -1,5 +1,6 @@
 import { cn, ThemeProvider } from "@openmonitor/ui";
 import localFont from "next/font/local";
+import { headers } from "next/headers";
 import type { CSSProperties, ReactNode } from "react";
 import { SiteFooter } from "~/components/site-footer";
 import { SiteHeader } from "~/components/site-header";
@@ -39,6 +40,7 @@ export const metadata = { title: TITLE, description: DESCRIPTION };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const page = await pageIdentity();
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
 
   return (
     <html
@@ -48,7 +50,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       suppressHydrationWarning
     >
       <body className="min-h-screen bg-background font-sans text-foreground antialiased">
-        <ThemeProvider defaultTheme="dark">
+        <ThemeProvider defaultTheme="dark" nonce={nonce}>
           <div className="flex min-h-screen flex-col">
             <SiteHeader title={page.title} logoUrl={page.logoUrl} />
             <div className="flex-1">{children}</div>
@@ -58,6 +60,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
               contactUrl={page.contactUrl}
               homepageUrl={page.homepageUrl}
               showAttribution={page.showAttribution}
+              showFeed={page.showFeed}
             />
           </div>
         </ThemeProvider>

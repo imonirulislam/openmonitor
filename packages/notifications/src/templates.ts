@@ -1,17 +1,12 @@
 import type { EventType } from "@openmonitor/db";
 
+type MrkdwnText = { type: "mrkdwn"; text: string; verbatim?: boolean };
+
 export type SlackBlock =
   | { type: "header"; text: { type: "plain_text"; text: string } }
-  | {
-      type: "section";
-      text?: { type: "mrkdwn"; text: string };
-      fields?: Array<{ type: "mrkdwn"; text: string }>;
-    }
+  | { type: "section"; text?: MrkdwnText; fields?: MrkdwnText[] }
   | { type: "divider" }
-  | {
-      type: "context";
-      elements: Array<{ type: "mrkdwn"; text: string }>;
-    };
+  | { type: "context"; elements: MrkdwnText[] };
 
 export type SlackMessage = {
   text: string;
@@ -104,6 +99,112 @@ export type DriftDigestPayload = {
   monitors: { id: string; name: string; recentP95: number; earlierP95: number; pct: number }[];
 };
 
+// Slack rejects the whole message when a block runs over, and a rejected alert
+// is dropped for good, so every value is cut to fit before it is sent.
+const MAX = { header: 150, section: 3000, field: 2000 } as const;
+const MAX_LISTED = 20;
+
+const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+
+function asText(value: unknown): string {
+  if (typeof value === "string") return value;
+  return value === null || value === undefined ? "" : String(value);
+}
+
+/**
+ * Escape text for a mrkdwn field. `&`, `<` and `>` are the whole control
+ * surface: without them `<!channel>`, `<@U123>` and `<https://evil|label>`
+ * are just characters. Applied at render time only; stored text is untouched.
+ */
+export function escapeMrkdwn(value: unknown): string {
+  return asText(value).replace(/[&<>]/g, (ch) => ENTITIES[ch] ?? ch);
+}
+
+/**
+ * Escaped, and at most `max` characters once escaped. The cut is made on the
+ * raw value one character at a time, so it never lands inside an entity.
+ */
+export function clipMrkdwn(value: unknown, max: number): string {
+  const escaped = escapeMrkdwn(value);
+  if (escaped.length <= max) return escaped;
+  let out = "";
+  for (const ch of asText(value)) {
+    const piece = ENTITIES[ch] ?? ch;
+    if (out.length + piece.length > max - 1) break;
+    out += piece;
+  }
+  return `${out}…`;
+}
+
+/**
+ * `<url|label>` for an http(s) URL, or null for anything else (heartbeats
+ * carry an empty URL; TCP and DNS monitors have none). `|`, `<` and `>` are
+ * percent-encoded so the URL cannot close the link or forge its label.
+ */
+export function slackLink(url: unknown, label?: string): string | null {
+  const raw = asText(url).trim();
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: a URL with one is not a link
+  if (raw === "" || raw.length > 1500 || /[\s\u0000-\u001f\u007f]/.test(raw)) return null; // oxlint-disable-line no-control-regex
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const target = raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "%3C")
+    .replace(/>/g, "%3E")
+    .replace(/\|/g, "%7C");
+  // `&` grows fivefold when escaped, so the raw cap above does not bound this.
+  if (target.length > MAX.field - 200) return null;
+  return label ? `<${target}|${clipMrkdwn(label, 200)}>` : `<${target}>`;
+}
+
+/** The monitor's target as a link when it is one, as plain text when it isn't. */
+function target(url: unknown): string {
+  return slackLink(url) ?? (asText(url).trim() ? clipMrkdwn(asText(url).trim(), 300) : "—");
+}
+
+// plain_text is not parsed as mrkdwn, so headers take the raw value.
+function plain(value: unknown, max: number): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes
+  const chars = Array.from(asText(value).replace(/[\u0000-\u001f\u007f]+/g, " ")); // oxlint-disable-line no-control-regex
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
+}
+
+function header(text: string): SlackBlock {
+  return { type: "header", text: { type: "plain_text", text: plain(text, MAX.header) } };
+}
+
+function field(label: string, value: string): MrkdwnText {
+  return mrkdwn(`*${label}*\n${value}`);
+}
+
+// verbatim stops Slack turning bare `@here` or `#channel` in a name or a probe error into a mention.
+function mrkdwn(text: string): MrkdwnText {
+  return { type: "mrkdwn", text, verbatim: true };
+}
+
+// Text an editor typed on purpose keeps Slack's auto-linking of bare URLs.
+function prose(text: string): MrkdwnText {
+  return { type: "mrkdwn", text };
+}
+
+// Inside a code span a backtick ends it and a newline breaks it.
+function code(value: unknown, max: number): string {
+  return `\`${clipMrkdwn(asText(value).replace(/`/g, "'").replace(/\s+/g, " "), max)}\``;
+}
+
+function nameList(names: unknown, empty: string): string {
+  const list = Array.isArray(names) ? names : [];
+  if (list.length === 0) return empty;
+  const shown = list.slice(0, MAX_LISTED).map((n) => clipMrkdwn(n, 80));
+  const more = list.length - shown.length;
+  return more > 0 ? `${shown.join(", ")} +${more} more` : shown.join(", ");
+}
+
 export function renderSlackMessage(
   type: EventType,
   payload: Record<string, unknown>,
@@ -137,61 +238,41 @@ export function renderSlackMessage(
 }
 
 function monitorDown(p: MonitorDownPayload): SlackMessage {
-  const text = `:rotating_light: ${p.monitor.name} is DOWN`;
+  const verdict = p.triage ? [p.triage.spread, p.triage.cause].filter(Boolean).join(" ") : "";
+  const evidence = p.triage ? (p.triage.evidence ?? []).filter(Boolean).join("  ·  ") : "";
   return {
-    text,
+    text: `:rotating_light: ${clipMrkdwn(p.monitor.name, 300)} is DOWN`,
     blocks: [],
     attachments: [
       {
         color: "#ef4444",
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
+          header(`:rotating_light: ${plain(p.monitor.name, 120)} is DOWN`),
           {
             type: "section",
             fields: [
-              { type: "mrkdwn", text: `*Service*\n${p.monitor.name}` },
-              { type: "mrkdwn", text: `*URL*\n<${p.monitor.url}>` },
-              { type: "mrkdwn", text: `*Region*\n${p.region}` },
-              {
-                type: "mrkdwn",
-                text: `*Status code*\n${p.statusCode ?? "—"}`,
-              },
+              field("Service", clipMrkdwn(p.monitor.name, 300)),
+              field("URL", target(p.monitor.url)),
+              field("Region", clipMrkdwn(p.region, 100)),
+              field("Status code", p.statusCode == null ? "—" : clipMrkdwn(p.statusCode, 16)),
             ],
           },
           ...(p.error
-            ? [
-                {
-                  type: "section" as const,
-                  text: { type: "mrkdwn" as const, text: `*Error*\n\`${p.error}\`` },
-                },
-              ]
+            ? [{ type: "section" as const, text: mrkdwn(`*Error*\n${code(p.error, 500)}`) }]
             : []),
           // Reads before the raw fields do: what's failing and why, with the
           // evidence beside it so the claim can be checked at a glance.
           // Slack rejects a section with empty text, and the verdict is absent
           // when probe history is unavailable but a config change isn't.
-          ...(p.triage && [p.triage.spread, p.triage.cause].filter(Boolean).length > 0
-            ? [
-                {
-                  type: "section" as const,
-                  text: {
-                    type: "mrkdwn" as const,
-                    text: [p.triage.spread, p.triage.cause].filter(Boolean).join(" "),
-                  },
-                },
-              ]
+          ...(verdict
+            ? [{ type: "section" as const, text: mrkdwn(clipMrkdwn(verdict, 1000)) }]
             : []),
-          ...(p.triage && p.triage.evidence.length > 0
-            ? [
-                {
-                  type: "context" as const,
-                  elements: [{ type: "mrkdwn" as const, text: p.triage.evidence.join("  ·  ") }],
-                },
-              ]
+          ...(evidence
+            ? [{ type: "context" as const, elements: [mrkdwn(clipMrkdwn(evidence, 1500))] }]
             : []),
           {
             type: "context",
-            elements: [{ type: "mrkdwn", text: `Detected at ${p.checkedAt}` }],
+            elements: [mrkdwn(`Detected at ${clipMrkdwn(p.checkedAt, 64)}`)],
           },
         ],
       },
@@ -207,6 +288,15 @@ function driftDigest(p: DriftDigestPayload): SlackMessage {
   const text = `:chart_with_upwards_trend: ${p.monitors.length} monitor${
     p.monitors.length === 1 ? " has" : "s have"
   } slowed down over the last month`;
+  const lines: string[] = [];
+  let used = 0;
+  for (const m of p.monitors.slice(0, MAX_LISTED)) {
+    const line = `• *${clipMrkdwn(m.name, 100)}* — p95 ${clipMrkdwn(m.earlierP95, 12)}ms → ${clipMrkdwn(m.recentP95, 12)}ms (+${clipMrkdwn(m.pct, 12)}%)`;
+    if (used + line.length + 1 > MAX.section - 40) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  if (p.monitors.length > lines.length) lines.push(`+${p.monitors.length - lines.length} more`);
   return {
     text,
     blocks: [],
@@ -214,23 +304,14 @@ function driftDigest(p: DriftDigestPayload): SlackMessage {
       {
         color: "#f59e0b",
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
-          {
-            type: "section",
-            text: {
-              type: "mrkdwn",
-              text: p.monitors
-                .map((m) => `• *${m.name}* — p95 ${m.earlierP95}ms → ${m.recentP95}ms (+${m.pct}%)`)
-                .join("\n"),
-            },
-          },
+          header(text),
+          { type: "section", text: mrkdwn(lines.join("\n")) },
           {
             type: "context",
             elements: [
-              {
-                type: "mrkdwn",
-                text: `Last ${p.windowDays} days vs the same window ${p.agoDays} days earlier. Successful checks only.`,
-              },
+              mrkdwn(
+                `Last ${clipMrkdwn(p.windowDays, 8)} days vs the same window ${clipMrkdwn(p.agoDays, 8)} days earlier. Successful checks only.`,
+              ),
             ],
           },
         ],
@@ -240,24 +321,23 @@ function driftDigest(p: DriftDigestPayload): SlackMessage {
 }
 
 function monitorDegraded(p: MonitorDegradedPayload): SlackMessage {
-  const text = `:warning: ${p.monitor.name} performance degraded`;
-  const threshold = p.degradedAfterMs != null ? `${p.degradedAfterMs} ms` : "—";
-  const observed = p.latencyMs != null ? `${p.latencyMs} ms` : "—";
+  const threshold = p.degradedAfterMs != null ? `${clipMrkdwn(p.degradedAfterMs, 12)} ms` : "—";
+  const observed = p.latencyMs != null ? `${clipMrkdwn(p.latencyMs, 12)} ms` : "—";
   return {
-    text,
+    text: `:warning: ${clipMrkdwn(p.monitor.name, 300)} performance degraded`,
     blocks: [],
     attachments: [
       {
         color: "#fb923c",
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
+          header(`:warning: ${plain(p.monitor.name, 110)} performance degraded`),
           {
             type: "section",
             fields: [
-              { type: "mrkdwn", text: `*Service*\n${p.monitor.name}` },
-              { type: "mrkdwn", text: `*URL*\n<${p.monitor.url}>` },
-              { type: "mrkdwn", text: `*Region*\n${p.region}` },
-              { type: "mrkdwn", text: `*Latency*\n${observed} (threshold ${threshold})` },
+              field("Service", clipMrkdwn(p.monitor.name, 300)),
+              field("URL", target(p.monitor.url)),
+              field("Region", clipMrkdwn(p.region, 100)),
+              field("Latency", `${observed} (threshold ${threshold})`),
             ],
           },
           // The threshold that fired this knows nothing about time of day, so
@@ -266,16 +346,15 @@ function monitorDegraded(p: MonitorDegradedPayload): SlackMessage {
             ? [
                 {
                   type: "section" as const,
-                  text: {
-                    type: "mrkdwn" as const,
-                    text: `${p.baseline.unusual ? ":chart_with_upwards_trend:" : ":white_check_mark:"} ${p.baseline.text}`,
-                  },
+                  text: mrkdwn(
+                    `${p.baseline.unusual ? ":chart_with_upwards_trend:" : ":white_check_mark:"} ${clipMrkdwn(p.baseline.text, 1000)}`,
+                  ),
                 },
               ]
             : []),
           {
             type: "context",
-            elements: [{ type: "mrkdwn", text: `Detected at ${p.checkedAt}` }],
+            elements: [mrkdwn(`Detected at ${clipMrkdwn(p.checkedAt, 64)}`)],
           },
         ],
       },
@@ -285,26 +364,25 @@ function monitorDegraded(p: MonitorDegradedPayload): SlackMessage {
 
 function monitorRecovered(p: MonitorRecoveredPayload): SlackMessage {
   const wasDegraded = p.fromStatus === "degraded";
-  const text = wasDegraded
-    ? `:white_check_mark: ${p.monitor.name} performance restored`
-    : `:white_check_mark: ${p.monitor.name} has recovered`;
+  const suffix = wasDegraded ? "performance restored" : "has recovered";
   const elapsedLabel = wasDegraded ? "Degraded for" : "Down for";
-  const elapsed = p.downForMs ? `${Math.round(p.downForMs / 1000)}s` : "—";
+  const downFor =
+    typeof p.downForMs === "number" && p.downForMs > 0 ? `${Math.round(p.downForMs / 1000)}s` : "—";
   return {
-    text,
+    text: `:white_check_mark: ${clipMrkdwn(p.monitor.name, 300)} ${suffix}`,
     blocks: [],
     attachments: [
       {
         color: "#22c55e",
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
+          header(`:white_check_mark: ${plain(p.monitor.name, 110)} ${suffix}`),
           {
             type: "section",
             fields: [
-              { type: "mrkdwn", text: `*Service*\n${p.monitor.name}` },
-              { type: "mrkdwn", text: `*${elapsedLabel}*\n${elapsed}` },
-              { type: "mrkdwn", text: `*Region*\n${p.region}` },
-              { type: "mrkdwn", text: `*Recovered at*\n${p.checkedAt}` },
+              field("Service", clipMrkdwn(p.monitor.name, 300)),
+              field(elapsedLabel, downFor),
+              field("Region", clipMrkdwn(p.region, 100)),
+              field("Recovered at", clipMrkdwn(p.checkedAt, 64)),
             ],
           },
         ],
@@ -317,19 +395,16 @@ function incidentMessage(type: EventType, p: IncidentPayload): SlackMessage {
   const emoji = STATUS_EMOJI[p.incident.status] ?? ":bell:";
   const verb =
     type === "incident.created" ? "opened" : type === "incident.resolved" ? "resolved" : "updated";
-  const text = `${emoji} Incident ${verb}: ${p.incident.title}`;
-  const fields: Array<{ type: "mrkdwn"; text: string }> = [
-    { type: "mrkdwn", text: `*Status*\n${p.incident.status}` },
-    { type: "mrkdwn", text: `*Severity*\n${p.incident.severity}` },
+  const fields: MrkdwnText[] = [
+    field("Status", clipMrkdwn(p.incident.status, 40)),
+    field("Severity", clipMrkdwn(p.incident.severity, 40)),
   ];
-  if (p.monitorNames.length > 0) {
-    fields.push({
-      type: "mrkdwn",
-      text: `*Affected*\n${p.monitorNames.join(", ")}`,
-    });
+  if (Array.isArray(p.monitorNames) && p.monitorNames.length > 0) {
+    fields.push(field("Affected", nameList(p.monitorNames, "none")));
   }
+  const link = slackLink(p.url, "View incident");
   return {
-    text,
+    text: `${emoji} Incident ${verb}: ${clipMrkdwn(p.incident.title, 400)}`,
     blocks: [],
     attachments: [
       {
@@ -338,24 +413,12 @@ function incidentMessage(type: EventType, p: IncidentPayload): SlackMessage {
             ? "#22c55e"
             : (SEVERITY_COLOR[p.incident.severity] ?? "#64748b"),
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
+          header(`${emoji} Incident ${verb}: ${plain(p.incident.title, 110)}`),
           { type: "section", fields },
           ...(p.message
-            ? [
-                {
-                  type: "section" as const,
-                  text: { type: "mrkdwn" as const, text: p.message },
-                },
-              ]
+            ? [{ type: "section" as const, text: prose(clipMrkdwn(p.message, MAX.section - 100)) }]
             : []),
-          ...(p.url
-            ? [
-                {
-                  type: "context" as const,
-                  elements: [{ type: "mrkdwn" as const, text: `<${p.url}|View incident>` }],
-                },
-              ]
-            : []),
+          ...(link ? [{ type: "context" as const, elements: [mrkdwn(link)] }] : []),
         ],
       },
     ],
@@ -369,27 +432,21 @@ function maintenanceMessage(type: EventType, p: MaintenancePayload): SlackMessag
       : type === "maintenance.started"
         ? "started"
         : "ended";
-  const text = `:wrench: Maintenance ${verb}: ${p.maintenance.title}`;
   return {
-    text,
+    text: `:wrench: Maintenance ${verb}: ${clipMrkdwn(p.maintenance.title, 400)}`,
     blocks: [],
     attachments: [
       {
         color: "#3b82f6",
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
+          header(`:wrench: Maintenance ${verb}: ${plain(p.maintenance.title, 110)}`),
           {
             type: "section",
             fields: [
-              { type: "mrkdwn", text: `*Starts*\n${p.startsAt}` },
-              { type: "mrkdwn", text: `*Ends*\n${p.endsAt}` },
-              ...(p.monitorNames.length > 0
-                ? [
-                    {
-                      type: "mrkdwn" as const,
-                      text: `*Affected*\n${p.monitorNames.join(", ")}`,
-                    },
-                  ]
+              field("Starts", clipMrkdwn(p.startsAt, 64)),
+              field("Ends", clipMrkdwn(p.endsAt, 64)),
+              ...(Array.isArray(p.monitorNames) && p.monitorNames.length > 0
+                ? [field("Affected", nameList(p.monitorNames, "none"))]
                 : []),
             ],
           },
@@ -397,7 +454,7 @@ function maintenanceMessage(type: EventType, p: MaintenancePayload): SlackMessag
             ? [
                 {
                   type: "section" as const,
-                  text: { type: "mrkdwn" as const, text: p.maintenance.description },
+                  text: prose(clipMrkdwn(p.maintenance.description, MAX.section - 100)),
                 },
               ]
             : []),
@@ -409,7 +466,7 @@ function maintenanceMessage(type: EventType, p: MaintenancePayload): SlackMessag
 
 /** Duration in ms as a compact human string. */
 function elapsed(ms: number | null): string {
-  if (ms === null || ms <= 0) return "—";
+  if (typeof ms !== "number" || ms <= 0) return "—";
   const s = Math.round(ms / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.round(s / 60);
@@ -424,33 +481,30 @@ function elapsed(ms: number | null): string {
  * broke is our ability to observe it from this region.
  */
 function locationSilent(p: LocationSilencePayload): SlackMessage {
-  const text = `:satellite_antenna: Probe location ${p.location.name} stopped reporting`;
   return {
-    text,
+    text: `:satellite_antenna: Probe location ${clipMrkdwn(p.location.name, 300)} stopped reporting`,
     blocks: [],
     attachments: [
       {
         color: "#f59e0b",
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
+          header(
+            `:satellite_antenna: Probe location ${plain(p.location.name, 90)} stopped reporting`,
+          ),
           {
             type: "section",
             fields: [
-              { type: "mrkdwn", text: `*Region*\n${p.location.region}` },
-              { type: "mrkdwn", text: `*Silent for*\n${elapsed(p.silentForMs)}` },
-              { type: "mrkdwn", text: `*Last seen*\n${p.lastSeenAt ?? "never"}` },
-              {
-                type: "mrkdwn",
-                text: `*Monitors affected*\n${p.monitorNames.length > 0 ? p.monitorNames.join(", ") : "none"}`,
-              },
+              field("Region", clipMrkdwn(p.location.region, 100)),
+              field("Silent for", elapsed(p.silentForMs)),
+              field("Last seen", p.lastSeenAt ? clipMrkdwn(p.lastSeenAt, 64) : "never"),
+              field("Monitors affected", nameList(p.monitorNames, "none")),
             ],
           },
           {
             type: "section",
-            text: {
-              type: "mrkdwn",
-              text: "Results from this region have stopped. Status shown for these monitors now reflects the remaining regions only.",
-            },
+            text: mrkdwn(
+              "Results from this region have stopped. Status shown for these monitors now reflects the remaining regions only.",
+            ),
           },
         ],
       },
@@ -459,20 +513,21 @@ function locationSilent(p: LocationSilencePayload): SlackMessage {
 }
 
 function locationRecovered(p: LocationSilencePayload): SlackMessage {
-  const text = `:satellite_antenna: Probe location ${p.location.name} is reporting again`;
   return {
-    text,
+    text: `:satellite_antenna: Probe location ${clipMrkdwn(p.location.name, 300)} is reporting again`,
     blocks: [],
     attachments: [
       {
         color: "#22c55e",
         blocks: [
-          { type: "header", text: { type: "plain_text", text } },
+          header(
+            `:satellite_antenna: Probe location ${plain(p.location.name, 90)} is reporting again`,
+          ),
           {
             type: "section",
             fields: [
-              { type: "mrkdwn", text: `*Region*\n${p.location.region}` },
-              { type: "mrkdwn", text: `*Was silent for*\n${elapsed(p.silentForMs)}` },
+              field("Region", clipMrkdwn(p.location.region, 100)),
+              field("Was silent for", elapsed(p.silentForMs)),
             ],
           },
         ],

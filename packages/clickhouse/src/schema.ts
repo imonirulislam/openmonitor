@@ -47,24 +47,50 @@ ORDER BY (monitor_id, region, checked_at)
 TTL checked_at + INTERVAL ${retentionDays} DAY
 `;
 
+const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function ident(value: string, name: string): string {
+  if (!IDENT_RE.test(value)) throw new Error(`${name} must match ${IDENT_RE}`);
+  return value;
+}
+
+const sqlString = (value: string) => `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+function chDatabase(): string {
+  return ident(process.env.CLICKHOUSE_DATABASE || "openmonitor", "CLICKHOUSE_DATABASE");
+}
+
 /**
- * Create the database and table if they aren't there.
+ * The account that may run DDL and manage users: migrate and the seed only.
+ *
+ * Without CLICKHOUSE_ADMIN_USER the app account doubles as the admin, which is
+ * how every deployment ran before the split and still works.
+ */
+function adminAuth(): { username: string; password: string } {
+  const admin = process.env.CLICKHOUSE_ADMIN_USER;
+  if (admin) return { username: admin, password: process.env.CLICKHOUSE_ADMIN_PASSWORD ?? "" };
+  return {
+    username: process.env.CLICKHOUSE_USER || "default",
+    password: process.env.CLICKHOUSE_PASSWORD ?? "",
+  };
+}
+
+/**
+ * Create the database and table if they aren't there, and the least-privilege
+ * app account when CLICKHOUSE_ADMIN_USER names a separate admin.
  *
  * Idempotent, so the migrate step can run it on every deploy. Retention is a
  * TTL clause rather than a sweep job: ClickHouse drops expired parts during
  * background merges, which is why there's no cron entry for this table.
  */
 export async function ensureSchema(url: string, retentionDays = 180): Promise<void> {
-  const database = process.env.CLICKHOUSE_DATABASE ?? "openmonitor";
+  const database = chDatabase();
+  const auth = adminAuth();
 
   // Two clients on purpose. The HTTP interface resolves `database` before it
   // runs anything, so a client scoped to a database that doesn't exist yet
   // fails on the statement that would have created it. Bootstrap through
   // `default`, then reconnect to do the rest.
-  const auth = {
-    username: process.env.CLICKHOUSE_USER ?? "default",
-    password: process.env.CLICKHOUSE_PASSWORD ?? "",
-  };
   const bootstrap = createClient({ url, database: "default", ...auth });
   try {
     await bootstrap.command({ query: `CREATE DATABASE IF NOT EXISTS ${database}` });
@@ -75,6 +101,55 @@ export async function ensureSchema(url: string, retentionDays = 180): Promise<vo
   const client = createClient({ url, database, ...auth });
   try {
     await client.command({ query: MONITOR_RUNS_DDL(retentionDays) });
+    await ensureAppUser(client, database, auth.username);
+  } finally {
+    await client.close();
+  }
+}
+
+type AdminClient = ReturnType<typeof createClient>;
+
+/**
+ * SELECT and INSERT on monitor_runs, nothing else: no DDL, no DELETE, no other
+ * database. Nothing the apps run needs more — retention is the table's TTL.
+ */
+async function ensureAppUser(client: AdminClient, database: string, adminUser: string) {
+  const appUser = process.env.CLICKHOUSE_USER;
+  if (!process.env.CLICKHOUSE_ADMIN_USER || !appUser || appUser === adminUser) {
+    console.warn(
+      "ClickHouse: the apps share the admin account. Set CLICKHOUSE_ADMIN_USER/CLICKHOUSE_ADMIN_PASSWORD " +
+        "for migrate and a different CLICKHOUSE_USER/CLICKHOUSE_PASSWORD for the apps to split them.",
+    );
+    return;
+  }
+  const password = process.env.CLICKHOUSE_PASSWORD;
+  if (!password) throw new Error(`CLICKHOUSE_PASSWORD must be set to create ${appUser}`);
+
+  const user = ident(appUser, "CLICKHOUSE_USER");
+  const identified = `IDENTIFIED WITH sha256_password BY ${sqlString(password)}`;
+  await client.command({ query: `CREATE USER IF NOT EXISTS ${user} ${identified}` });
+  // Second statement so a rotated CLICKHOUSE_PASSWORD takes effect on the next migrate.
+  await client.command({ query: `ALTER USER ${user} ${identified}` });
+  await client.command({ query: `GRANT SELECT, INSERT ON ${database}.monitor_runs TO ${user}` });
+  console.log(`ClickHouse app user ${user}: SELECT, INSERT on ${database}.monitor_runs.`);
+}
+
+/**
+ * Remove one region's rows for the given monitors. Runs as the admin account:
+ * the app account has no DELETE. The seed is the only caller.
+ */
+export async function deleteRunsFor(monitorIds: string[], region: string): Promise<void> {
+  if (monitorIds.length === 0) return;
+  const url = process.env.CLICKHOUSE_URL;
+  if (!url) throw new Error("CLICKHOUSE_URL must be set");
+  const client = createClient({ url, database: chDatabase(), ...adminAuth() });
+  try {
+    await client.command({
+      query:
+        "ALTER TABLE monitor_runs DELETE WHERE monitor_id IN {monitorIds:Array(UUID)} AND region = {region:String}",
+      query_params: { monitorIds, region },
+      clickhouse_settings: { mutations_sync: "2" },
+    });
   } finally {
     await client.close();
   }

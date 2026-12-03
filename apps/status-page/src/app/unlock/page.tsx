@@ -1,6 +1,12 @@
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@openmonitor/ui";
-import { headers } from "next/headers";
+import { LIMITS } from "@openmonitor/validators";
+import { slugOrUndefined } from "~/lib/request-host";
 import { submitUnlock } from "./actions";
+
+const ERRORS: Record<string, string> = {
+  "1": "Wrong password",
+  "2": "Too many attempts. Try again in a minute.",
+};
 
 export default async function UnlockPage({
   searchParams,
@@ -8,8 +14,7 @@ export default async function UnlockPage({
   searchParams: Promise<{ workspace?: string; page?: string; error?: string }>;
 }) {
   const sp = await searchParams;
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? undefined;
+  const error = typeof sp.error === "string" ? ERRORS[sp.error] : undefined;
 
   return (
     <main className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 py-16">
@@ -19,14 +24,20 @@ export default async function UnlockPage({
         </CardHeader>
         <CardContent>
           <form action={submitUnlock} className="flex flex-col gap-3">
-            <input type="hidden" name="workspace" value={sp.workspace ?? ""} />
-            <input type="hidden" name="page" value={sp.page ?? ""} />
-            <input type="hidden" name="host" value={host ?? ""} />
+            <input type="hidden" name="workspace" value={slugOrUndefined(sp.workspace) ?? ""} />
+            <input type="hidden" name="page" value={slugOrUndefined(sp.page) ?? ""} />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="password">Password</Label>
-              <Input id="password" name="password" type="password" autoFocus required />
+              <Input
+                id="password"
+                name="password"
+                type="password"
+                maxLength={LIMITS.passwordMax}
+                autoFocus
+                required
+              />
             </div>
-            {sp.error ? <p className="text-destructive text-sm">{sp.error}</p> : null}
+            {error ? <p className="text-destructive text-sm">{error}</p> : null}
             <Button type="submit">Unlock</Button>
           </form>
         </CardContent>

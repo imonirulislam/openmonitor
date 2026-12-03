@@ -8,7 +8,7 @@ that keep the codebase coherent, and what a good PR looks like.
 - [Bun](https://bun.sh) >= 1.2 — package manager and script runner
 - Node.js >= 22 — production runtime for the Next.js and Hono apps. The Neon driver
   needs a global `WebSocket`; Node 20 doesn't have one.
-- Go >= 1.25 — for `apps/checker`
+- Go >= 1.26 — for `apps/checker`
 - Docker + Docker Compose — for Postgres, or the whole stack
 
 ## Getting started
@@ -29,13 +29,18 @@ docker compose --profile seed up seed    # demo monitors + admin user
 | Postgres | localhost:5433 |
 | ClickHouse | localhost:5435 |
 
-Seeded login: `admin@openmonitor.local` / `changeme`.
+Seeded login: `admin@openmonitor.local` / `changeme`. Re-seeding keeps an existing admin's
+password and existing probe tokens, and never touches real probe history.
 
 For day-to-day development you probably want hot reload instead:
 
 ```bash
 bun install
 cp .env.example .env
+# .env.example ships no secrets; web and api refuse to start without them
+for k in AUTH_SECRET PROBE_API_KEY PAGE_UNLOCK_SECRET CRON_SECRET; do
+  echo "$k=\"$(openssl rand -hex 32)\"" >> .env
+done
 docker compose up -d postgres
 bun run db:migrate
 bun run db:seed
@@ -43,7 +48,10 @@ bun run dev
 ```
 
 `apps/checker` is a Go binary and does **not** start with `bun run dev`. Run it separately
-with `go run .` from `apps/checker`.
+with `go run .` from `apps/checker`. It blocks private and loopback targets by default, so
+set `CHECKER_ALLOW_PRIVATE_TARGETS=true` to probe `localhost`.
+
+Every port the compose stack publishes is bound to `127.0.0.1`.
 
 ## Repository layout
 

@@ -16,6 +16,7 @@ export * from "./assertions";
 export * from "./client";
 export * from "./incident-number";
 export * from "./probe-token";
+export * from "./rate-limit";
 export * from "./raw";
 export * from "./region-status";
 export * from "./reserved-slugs";

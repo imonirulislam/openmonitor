@@ -16,6 +16,7 @@ import {
   SectionTitle,
   Textarea,
 } from "@openmonitor/ui";
+import { LIMITS, safeHttpUrl } from "@openmonitor/validators";
 import { notFound } from "next/navigation";
 import {
   deleteStatusPage,
@@ -44,6 +45,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
   if (!page) notFound();
 
   const publicUrl = publicPageUrl(page);
+  const iconPreview = safeHttpUrl(page.iconUrl);
 
   return (
     <div className="flex flex-col gap-6">
@@ -62,7 +64,13 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
           <FormCardContent>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="name">Name</Label>
-              <Input id="name" name="name" defaultValue={page.name} required />
+              <Input
+                id="name"
+                name="name"
+                defaultValue={page.name}
+                required
+                maxLength={LIMITS.name}
+              />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="slug">Slug</Label>
@@ -73,7 +81,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 required
                 pattern="[a-z0-9-]+"
                 minLength={2}
-                maxLength={80}
+                maxLength={LIMITS.slugLegacy}
                 title="Lowercase letters, numbers, and dashes only"
               />
             </div>
@@ -83,6 +91,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 id="description"
                 name="description"
                 rows={2}
+                maxLength={LIMITS.description}
                 defaultValue={page.description ?? ""}
               />
             </div>
@@ -93,7 +102,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 name="customDomain"
                 defaultValue={page.customDomain ?? ""}
                 placeholder="status.example.com"
-                maxLength={255}
+                maxLength={LIMITS.hostname}
               />
             </div>
             <label className="flex items-center gap-2 text-sm">
@@ -131,7 +140,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 type="url"
                 defaultValue={page.logoUrl ?? ""}
                 placeholder="https://cdn.example.com/logo.svg"
-                maxLength={2000}
+                maxLength={LIMITS.url}
               />
             </div>
             <div className="flex flex-col gap-1.5">
@@ -142,10 +151,10 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 </span>
               </Label>
               <div className="flex items-center gap-3">
-                {page.iconUrl ? (
+                {iconPreview ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
                   <img
-                    src={page.iconUrl}
+                    src={iconPreview}
                     alt="Icon preview"
                     className="size-9 rounded border border-border bg-muted"
                   />
@@ -160,7 +169,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                   type="url"
                   defaultValue={page.iconUrl ?? ""}
                   placeholder="https://cdn.example.com/favicon.png"
-                  maxLength={2000}
+                  maxLength={LIMITS.url}
                   className="flex-1"
                 />
               </div>
@@ -172,7 +181,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 name="primaryColor"
                 defaultValue={page.primaryColor ?? ""}
                 placeholder="#2563eb or oklch(0.62 0.19 260)"
-                maxLength={64}
+                maxLength={LIMITS.cssColor}
                 className="font-mono"
               />
             </div>
@@ -184,7 +193,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 rows={6}
                 defaultValue={page.customCss ?? ""}
                 placeholder=":root { --my-accent: hotpink; }"
-                maxLength={20000}
+                maxLength={LIMITS.customCss}
                 className="font-mono text-xs"
               />
             </div>
@@ -211,7 +220,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 type="url"
                 defaultValue={page.homepageUrl ?? ""}
                 placeholder="https://acme.com"
-                maxLength={2000}
+                maxLength={LIMITS.url}
               />
               <p className="text-muted-foreground text-xs">
                 What URL should the logo link to? Leave empty to hide.
@@ -224,7 +233,7 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 name="contactUrl"
                 defaultValue={page.contactUrl ?? ""}
                 placeholder="https://acme.com/contact"
-                maxLength={2000}
+                maxLength={LIMITS.url}
               />
               <p className="text-muted-foreground text-xs">
                 Page or <span className="font-mono">mailto:</span> URL for contact. Leave empty to
@@ -289,7 +298,8 @@ export default async function StatusPageSettings({ params }: { params: Promise<{
                 name="password"
                 type="password"
                 autoComplete="new-password"
-                maxLength={200}
+                minLength={LIMITS.pagePasswordMin}
+                maxLength={LIMITS.passwordMax}
                 placeholder={page.passwordHash ? "Replace with a new password…" : "Set a password…"}
               />
             </div>
