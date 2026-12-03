@@ -257,7 +257,7 @@ async function main() {
       isPublic: true,
     })
     .onConflictDoUpdate({
-      target: [statusPages.workspaceId, statusPages.slug],
+      target: statusPages.slug,
       set: { name: sql`excluded.name`, updatedAt: new Date() },
     })
     .returning({ id: statusPages.id });
