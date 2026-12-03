@@ -19,8 +19,15 @@ describe("parseHistoryQuery", () => {
     });
     expect(parse("slugs=api,api&tz=UTC")?.slugs).toEqual(["api"]);
     expect(parse("slugs=api&tz=Etc/GMT%2B5")?.tz).toBe("Etc/GMT+5");
+    // Which legacy aliases exist is the runtime's tz data: Bun on Linux has no EST5EDT, Node does.
     for (const tz of ["EST5EDT", "PST8PDT", "W-SU", "GB-Eire", "NZ-CHAT", "GMT+0", "GMT0"]) {
-      expect(parse(`slugs=api&tz=${encodeURIComponent(tz)}`)).not.toBeNull();
+      let known = true;
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: tz });
+      } catch {
+        known = false;
+      }
+      expect(parse(`slugs=api&tz=${encodeURIComponent(tz)}`) !== null).toBe(known);
     }
   });
 
