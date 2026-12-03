@@ -20,6 +20,7 @@ import {
   isCssColor,
   isObviouslyPrivateHost,
   isReservedHeaderName,
+  isSafeCss,
   isSafeRecurrenceRule,
   isUnderDomain,
   isUuid,
@@ -632,6 +633,96 @@ describe("css", () => {
     }
     expect(ok(safeCss(), "a".repeat(20000))).toBe(true);
     expect(ok(safeCss(), "a".repeat(20001))).toBe(false);
+  });
+
+  test("safeCss allows inline images and ordinary rules", () => {
+    for (const good of [
+      "a { color: red }",
+      "html { scroll-behavior: smooth; overscroll-behavior: contain }",
+      ".logo { background: url(data:image/png;base64,iVBORw0KGgo=) }",
+      ".logo { background: url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>\") }",
+      ".logo { background: URL( 'data:image/webp;base64,AAAA' ) no-repeat }",
+      ".curl { color: red }",
+      "/* a note */ a::after { content: '\\201C' }",
+      "@media (min-width: 600px) { a { color: red } }",
+      "@font-face { font-family: x; src: local('Arial') }",
+    ]) {
+      expect(isSafeCss(good)).toBe(true);
+      expect(ok(safeCss(), good)).toBe(true);
+    }
+  });
+
+  test("safeCss rejects anything that makes the browser fetch", () => {
+    for (const bad of [
+      "a { background: url(https://evil.example/x.png) }",
+      "a { background: url('//evil.example/x') }",
+      'a { background: url( "http://evil.example/x" ) }',
+      "a { background: url(/internal) }",
+      "a { background: url() }",
+      "a { background: URL(https://evil.example/x) }",
+      "a { background: url(data:text/html,<script>1</script>) }",
+      "a { background: url(data:image) }",
+      "a { background: url(data:image/png;base64,AA), url(https://evil.example/x) }",
+      "a { background: url (https://evil.example/x) }",
+      '@import "https://evil.example/x.css";',
+      "@IMPORT url(data:image/png;base64,AA);",
+      "@import 'x.css' layer(base);",
+      "a { background: image-set('https://evil.example/x' 1x) }",
+      'a { background: -webkit-image-set("https://evil.example/x" 1x) }',
+      'a { background: src("https://evil.example/x") }',
+      "@font-face { font-family: x; src: SRC ('https://evil.example/f.woff2') }",
+      'a { background: image("https://evil.example/x") }',
+      'a { background: image(ltr "https://evil.example/x", red) }',
+      "a { width: expression(alert(1)) }",
+      "a { behavior: url(x.htc) }",
+      "a { behavior : none }",
+      "a { -ms-behavior: none }",
+      "a { -moz-binding: none }",
+      "@font-face { font-family: x; src: url(https://evil.example/f.woff2) }",
+      "a { cursor: url(https://evil.example/c.cur), auto }",
+    ]) {
+      expect(isSafeCss(bad)).toBe(false);
+      expect(ok(safeCss(), bad)).toBe(false);
+    }
+    expect(isSafeCss(null)).toBe(false);
+    expect(isSafeCss("a".repeat(20001))).toBe(false);
+  });
+
+  test("safeCss sees through escapes and comments", () => {
+    for (const bad of [
+      "a { background: \\75rl(https://evil.example/x) }",
+      "a { background: \\75 rl(https://evil.example/x) }",
+      "a { background: \\000075\\000072\\00006c(https://evil.example/x) }",
+      "a { background: u\\72l(https://evil.example/x) }",
+      "a { background: \\55RL(https://evil.example/x) }",
+      "a { background: ur\\l(https://evil.example/x) }",
+      "a { background: url\\(https://evil.example/x) }",
+      "a { background: url(\\64 ata:image/png;base64,AA) url(https://evil.example/x) }",
+      "a { background: url(/**/https://evil.example/x) }",
+      "a { background: ur/**/l(https://evil.example/x) }",
+      "a { background: url/* */(https://evil.example/x) }",
+      "@im/**/port 'x.css';",
+      "@\\69mport 'x.css';",
+      "@\\69 mport 'x.css';",
+      "@im\\port 'x.css';",
+      "a { background: image-/**/set('x' 1x) }",
+      "a { background: \\69mage-set('x' 1x) }",
+      "a { width: expr/**/ession(1) }",
+      "a { width: e\\78pression(1) }",
+      "a { beha/**/vior: url(x) }",
+      "a { \\62 ehavior: none }",
+      "a { -moz-b\\69nding: none }",
+      // A comment opener inside a string hides nothing from the browser.
+      "a { content: '/*' } b { background: url(https://evil.example/x) } c { content: '*/' }",
+      "a { content: '/*' } @import 'x.css'; b { content: '*/' }",
+      // An unclosed comment, and an escape that only decodes once the comment is gone.
+      "a { color: red } /* url(https://evil.example/x)",
+      "a { background: u/**/\\72l(https://evil.example/x) }",
+      "a { background: \\75/**/rl(https://evil.example/x) }",
+    ]) {
+      expect(isSafeCss(bad)).toBe(false);
+      expect(ok(safeCss(), bad)).toBe(false);
+    }
   });
 
   test("escapeStyleText leaves nothing that can close the element", () => {

@@ -28,7 +28,7 @@ assertAuthSecret();
 /**
  * Full Auth.js config — used everywhere except middleware. Pulls in the
  * Drizzle adapter (postgres = Node-only) and the Credentials provider
- * (argon2 = Node-only). Middleware uses `edgeAuthConfig` instead.
+ * (node:crypto scrypt = Node-only). Middleware uses `edgeAuthConfig` instead.
  */
 export const authConfig: NextAuthConfig = {
   ...edgeAuthConfig,

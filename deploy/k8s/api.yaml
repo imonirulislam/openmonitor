@@ -10,10 +10,20 @@ spec:
   template:
     metadata: { labels: { app: api } }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Numeric: the image's USER is a name, which runAsNonRoot cannot verify.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          # TODO: replace with your registry path
-          image: REGISTRY/open-monitor-api:latest
+          # TODO: your registry path and the tag (or digest) you pushed
+          image: REGISTRY/open-monitor-api:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5002
@@ -22,8 +32,14 @@ spec:
             - { name: NODE_ENV, value: production }
             # Only when pages are served at <slug>.<root>; same value on web.
             # - { name: STATUS_PAGE_ROOT_DOMAIN, value: "status.example.com" }
-          envFrom:
-            - secretRef: { name: open-monitor-secrets }
+            # Named keys, not envFrom: each pod gets only what it reads.
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: DATABASE_URL } } }
+            - { name: PROBE_API_KEY, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: PROBE_API_KEY } } }
+            - { name: PAGE_UNLOCK_SECRET, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: PAGE_UNLOCK_SECRET } } }
+            - { name: CRON_SECRET, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CRON_SECRET } } }
+            - { name: CLICKHOUSE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_URL } } }
+            - { name: CLICKHOUSE_USER, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_USER } } }
+            - { name: CLICKHOUSE_PASSWORD, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_PASSWORD } } }
           readinessProbe:
             httpGet: { path: /ready, port: 5002 }
             initialDelaySeconds: 5

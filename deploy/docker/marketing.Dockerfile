@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM oven/bun:1-alpine AS base
+FROM oven/bun:1.3.14-alpine AS base
 WORKDIR /repo
 
 FROM base AS deps
@@ -18,17 +18,28 @@ FROM deps AS build
 COPY packages/tsconfig ./packages/tsconfig
 COPY packages/ui ./packages/ui
 COPY apps/marketing ./apps/marketing
-# next.config headers() are baked in at build time; a runtime value does nothing.
+# next.config headers() and the prerendered pages are baked in at build time; a
+# runtime value does nothing.
 ARG HSTS_INCLUDE_SUBDOMAINS=""
-ENV HSTS_INCLUDE_SUBDOMAINS=$HSTS_INCLUDE_SUBDOMAINS
+ARG NEXT_PUBLIC_APP_URL=""
+ARG NEXT_PUBLIC_STATUS_PAGE_URL=""
+ARG NEXT_PUBLIC_REPO_URL=""
+ARG NEXT_PUBLIC_SIGNUPS_ENABLED=""
+ENV HSTS_INCLUDE_SUBDOMAINS=$HSTS_INCLUDE_SUBDOMAINS \
+    NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL \
+    NEXT_PUBLIC_STATUS_PAGE_URL=$NEXT_PUBLIC_STATUS_PAGE_URL \
+    NEXT_PUBLIC_REPO_URL=$NEXT_PUBLIC_REPO_URL \
+    NEXT_PUBLIC_SIGNUPS_ENABLED=$NEXT_PUBLIC_SIGNUPS_ENABLED
 RUN bun run --filter @openmonitor/marketing build
 
-FROM node:22-alpine AS runner
+FROM node:22.23.5-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /repo/node_modules /app/node_modules
-COPY --from=build /repo/packages /app/packages
-COPY --from=build /repo/apps/marketing /app/apps/marketing
+COPY --from=build --chown=node:node /repo/packages /app/packages
+# next start writes .next/cache, so the app tree has to be writable by node.
+COPY --from=build --chown=node:node /repo/apps/marketing /app/apps/marketing
 WORKDIR /app/apps/marketing
+USER node
 EXPOSE 5005
 CMD ["/app/node_modules/.bin/next", "start", "--port", "5005"]

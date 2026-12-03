@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM oven/bun:1-alpine AS base
+FROM oven/bun:1.3.14-alpine AS base
 WORKDIR /repo
 
 FROM base AS deps
@@ -15,11 +15,13 @@ COPY apps/notifier/package.json ./apps/notifier/
 # See web.Dockerfile for why the default isolated linker and no --frozen-lockfile.
 RUN bun install
 
-FROM node:22-alpine AS runner
+FROM node:22.23.5-alpine AS runner
 WORKDIR /repo
 ENV NODE_ENV=production
 COPY --from=deps /repo ./
-COPY packages ./packages
-COPY apps/notifier ./apps/notifier
+# --chown so a restrictive file mode in the build context can't lock the runtime user out.
+COPY --chown=node:node packages ./packages
+COPY --chown=node:node apps/notifier ./apps/notifier
 WORKDIR /repo/apps/notifier
+USER node
 CMD ["/repo/node_modules/.bin/tsx", "src/index.ts"]

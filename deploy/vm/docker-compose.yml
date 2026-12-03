@@ -13,11 +13,16 @@ name: openmonitor-vm
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:24-alpine
+    # The release the floating 24-alpine tag has pointed at since 2024-11, so
+    # the pin changes no bytes. Moving to a newer line is its own change.
+    image: clickhouse/clickhouse-server:24.10.2.80-alpine
     restart: unless-stopped
     environment:
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
+      # The admin account: DDL and user management, used by migrate only. The
+      # apps connect as CLICKHOUSE_USER, which migrate creates with SELECT and
+      # INSERT on monitor_runs.
+      CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?set CLICKHOUSE_ADMIN_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set CLICKHOUSE_ADMIN_PASSWORD}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
@@ -43,7 +48,7 @@ services:
   # which matters because ch-ui's sign-in is a ClickHouse connection test rather
   # than an account check.
   ch-ui:
-    image: ghcr.io/caioricciuti/ch-ui:latest
+    image: ghcr.io/caioricciuti/ch-ui:v2.34.0
     restart: unless-stopped
     environment:
       CLICKHOUSE_URL: http://clickhouse:8123
@@ -59,7 +64,7 @@ services:
   # internet with the password sent as plaintext HTTP Basic. Caddy gets a
   # Let's Encrypt certificate for CLICKHOUSE_HOSTNAME automatically.
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     environment:
       CLICKHOUSE_HOSTNAME: ${CLICKHOUSE_HOSTNAME:?set CLICKHOUSE_HOSTNAME}
@@ -83,6 +88,8 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
       CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_ADMIN_USER: ${CLICKHOUSE_ADMIN_USER:?set CLICKHOUSE_ADMIN_USER}
+      CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set CLICKHOUSE_ADMIN_PASSWORD}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
       RETENTION_RUN_DAYS: ${RETENTION_RUN_DAYS:-180}
@@ -109,6 +116,8 @@ services:
       # Down alerts carry a region/cause verdict read from monitor_runs. Without
       # this the alert still sends, just without that line.
       CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
       # Self-pacing, so there is no cron to configure.
       NOTIFIER_POLL: "on"
       SLACK_DEFAULT_WEBHOOK_URL: ${SLACK_DEFAULT_WEBHOOK_URL:-}

@@ -1,17 +1,12 @@
 "use client";
 
-import { ApiClient, type MonitorHistory } from "@openmonitor/api-client";
+import type { MonitorHistory } from "@openmonitor/api-client";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 
-const PUBLIC_API_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? (typeof window !== "undefined" ? window.location.origin : "");
-
-/** Which status page the refetch should resolve — the same identifiers the server used. */
+/** Which status page the refetch should resolve. The host and unlock token stay server-side. */
 export type HistoryScope = {
   workspace?: string;
   page?: string;
-  host?: string;
-  unlock?: string;
 };
 
 /** Null while the batch is in flight; undefined outside a provider. */
@@ -21,8 +16,22 @@ function browserTz(): string | undefined {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-function client(): ApiClient {
-  return new ApiClient({ baseUrl: PUBLIC_API_URL });
+// Same origin: the API is not reachable from every visitor's browser, and the unlock cookie is httpOnly.
+async function fetchHistories(
+  slugs: string[],
+  tz: string,
+  scope: HistoryScope,
+): Promise<MonitorHistory[]> {
+  const params = new URLSearchParams({ slugs: slugs.join(","), tz });
+  if (scope.workspace) params.set("workspace", scope.workspace);
+  if (scope.page) params.set("page", scope.page);
+  const res = await fetch(`/api/history?${params.toString()}`, {
+    headers: { accept: "application/json" },
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`history ${res.status}`);
+  return ((await res.json()) as { monitors: MonitorHistory[] }).monitors;
 }
 
 /**
@@ -44,18 +53,14 @@ export function LocalTzHistories({
   // Props from a server component are new objects on every render; key the
   // effect on their contents instead.
   const key = slugs.join(",");
-  const scopeKey = JSON.stringify(scope ?? {});
+  const workspace = scope?.workspace;
+  const page = scope?.page;
 
   useEffect(() => {
     const tz = browserTz();
     if (!tz || tz === serverTz || key === "") return;
     let cancelled = false;
-    client()
-      .getMonitorHistories(key.split(","), {
-        days: 90,
-        tz,
-        ...(JSON.parse(scopeKey) as HistoryScope),
-      })
+    fetchHistories(key.split(","), tz, { workspace, page })
       .then((list) => {
         if (!cancelled) setHistories(new Map(list.map((h) => [h.monitor.slug, h])));
       })
@@ -63,7 +68,7 @@ export function LocalTzHistories({
     return () => {
       cancelled = true;
     };
-  }, [key, scopeKey, serverTz]);
+  }, [key, workspace, page, serverTz]);
 
   return <HistoriesContext.Provider value={histories}>{children}</HistoriesContext.Provider>;
 }
@@ -83,23 +88,23 @@ export function useLocalTzHistory(
   const shared = useContext(HistoriesContext);
   const managed = shared !== undefined;
   const [own, setOwn] = useState(initial);
-  const scopeKey = JSON.stringify(scope ?? {});
+  const workspace = scope?.workspace;
+  const page = scope?.page;
 
   useEffect(() => {
     if (managed) return;
     const tz = browserTz();
     if (!tz || tz === initial.tz) return;
     let cancelled = false;
-    client()
-      .getMonitorHistory(slug, { days: 90, tz, ...(JSON.parse(scopeKey) as HistoryScope) })
-      .then((h) => {
-        if (!cancelled) setOwn(h);
+    fetchHistories([slug], tz, { workspace, page })
+      .then(([h]) => {
+        if (!cancelled && h) setOwn(h);
       })
       .catch((err) => console.error("history refetch failed:", err));
     return () => {
       cancelled = true;
     };
-  }, [managed, slug, initial.tz, scopeKey]);
+  }, [managed, slug, initial.tz, workspace, page]);
 
   return useMemo(
     () => (managed ? (shared?.get(slug) ?? initial) : own),

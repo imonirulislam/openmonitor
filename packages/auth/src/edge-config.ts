@@ -3,6 +3,9 @@ import type { NextAuthConfig } from "next-auth";
 // `declare module "next-auth/jwt"` augmentation below resolves the original
 // module.
 import type { JWT } from "next-auth/jwt";
+import { cookieConfig, secureCookies } from "./cookies";
+
+export { SESSION_COOKIE_PATTERN, secureCookies } from "./cookies";
 
 export type UserRole = "admin" | "editor" | "viewer";
 
@@ -18,6 +21,8 @@ declare module "next-auth" {
       /** UUID of the workspace the user is currently acting in. */
       workspaceId: string;
     };
+    /** Epoch ms of the sign-in this session descends from. Absent on tokens older than the claim. */
+    authTime?: number;
   }
   interface User {
     role?: UserRole;
@@ -29,6 +34,7 @@ declare module "next-auth/jwt" {
   interface JWT {
     role?: UserRole;
     workspaceId?: string;
+    authTime?: number;
   }
 }
 // Reference JWT so TS retains the import for the augmentation to attach to.
@@ -38,6 +44,7 @@ export type EdgeJWT = JWT;
 export function isPublicPath(path: string): boolean {
   return (
     path === "/login" ||
+    path === "/session-expired" ||
     // /signup 404s itself when SIGNUPS_ENABLED is off.
     path === "/signup" ||
     path.startsWith("/invite/") ||
@@ -49,14 +56,17 @@ export function isPublicPath(path: string): boolean {
  * Edge-safe Auth.js config.
  *
  * Used by middleware. Contains NO providers (their `authorize` functions hit
- * the DB / argon2, both Node-only) and NO adapter. Middleware only needs the
+ * the DB / node:crypto scrypt, both Node-only) and NO adapter. Middleware only needs the
  * `authorized` callback to redirect unauthenticated users.
  *
  * The full config in `./config` extends this with providers + adapter + a
  * `jwt` callback chain that loads the user's first workspace at sign-in.
  */
+const DAY = 24 * 60 * 60;
+
 export const edgeAuthConfig: NextAuthConfig = {
-  session: { strategy: "jwt" },
+  session: { strategy: "jwt", maxAge: 7 * DAY, updateAge: DAY },
+  ...cookieConfig(secureCookies()),
   providers: [],
   pages: {
     signIn: "/login",
@@ -64,6 +74,8 @@ export const edgeAuthConfig: NextAuthConfig = {
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
+        // Sign-in only. Revocation compares this, not `iat`, which moves on every session read.
+        token.authTime = Date.now();
         token.role = (user as { role?: UserRole }).role ?? "viewer";
         token.workspaceId = (user as { workspaceId?: string }).workspaceId;
       }
@@ -73,6 +85,7 @@ export const edgeAuthConfig: NextAuthConfig = {
       if (token.sub) session.user.id = token.sub;
       if (token.role) session.user.role = token.role;
       if (token.workspaceId) session.user.workspaceId = token.workspaceId;
+      session.authTime = token.authTime;
       return session;
     },
     authorized({ auth, request }) {

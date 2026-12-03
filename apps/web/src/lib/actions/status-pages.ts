@@ -1,6 +1,6 @@
 "use server";
 
-import { hashPassword } from "@openmonitor/auth/password";
+import { hashPagePassword } from "@openmonitor/auth/password";
 import { and, db, eq, inArray, ne, schema } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
 import {
@@ -258,8 +258,8 @@ export async function deleteStatusPage(id: string): Promise<void> {
 
 /**
  * Set or update a status-page password. Empty input clears the password and
- * makes the page accessible without unlocking. Hashed with the same scrypt
- * params we use for users so we don't need a second hashing scheme.
+ * makes the page accessible without unlocking. Hashed at the page cost, below
+ * the user cost: the public unlock endpoint verifies it on every attempt.
  */
 const passwordSchema = z.object({
   password: pagePassword(),
@@ -275,7 +275,7 @@ export async function setStatusPagePassword(id: string, formData: FormData) {
   );
 
   const trimmed = parsed.password;
-  const passwordHash = trimmed ? await hashPassword(trimmed) : null;
+  const passwordHash = trimmed ? await hashPagePassword(trimmed) : null;
 
   await db()
     .update(schema.statusPages)

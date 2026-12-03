@@ -8,11 +8,13 @@ import Link from "next/link";
  * Read from the environment because the marketing site is the only app that
  * links *out* to the others, and those hostnames differ per deployment — a
  * self-hoster on one box has ports, a hosted install has subdomains. Defaults
- * are the local compose ports so `bun run dev` links work with no setup.
+ * are the local compose ports so `bun run dev` links work with no setup. The
+ * pages are prerendered, so these are read at build time; the Docker build
+ * takes them as build args and passes an unset one as "".
  */
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:5001";
-const STATUS_URL = process.env.NEXT_PUBLIC_STATUS_PAGE_URL ?? "http://localhost:5003";
-const REPO_URL = process.env.NEXT_PUBLIC_REPO_URL ?? "https://github.com/imonirulislam/openmonitor";
+const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:5001";
+const STATUS_URL = process.env.NEXT_PUBLIC_STATUS_PAGE_URL || "http://localhost:5003";
+const REPO_URL = process.env.NEXT_PUBLIC_REPO_URL || "https://github.com/imonirulislam/openmonitor";
 
 // Marketing can't read the dashboard's SIGNUPS_ENABLED, so it gets its own
 // public flag. Off by default: a self-hoster's landing page shouldn't offer a

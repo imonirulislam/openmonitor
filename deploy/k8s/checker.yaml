@@ -13,21 +13,35 @@ spec:
   template:
     metadata: { labels: { app: checker } }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Numeric: the image's USER is a name, which runAsNonRoot cannot verify.
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: checker
-          image: REGISTRY/open-monitor-checker:latest
+          image: REGISTRY/open-monitor-checker:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           env:
-            - { name: API_URL, value: "http://api.open-monitor.svc.cluster.local" }
-            # Token for THIS location. Mint one per region; never share.
-            - { name: PROBE_TOKEN, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: PROBE_TOKEN } } }
+            # Same-namespace Service name. The checker warns when API_URL is
+            # http:// to a dotted host; a checker in another cluster must use
+            # the public https:// origin.
+            - { name: API_URL, value: "http://api" }
+            # Token for THIS location. Mint one per region; never share. It is
+            # the only secret this pod gets: no DATABASE_URL, so new monitors
+            # are picked up on the 30s refresh instead of LISTEN/NOTIFY.
+            - { name: PROBE_TOKEN, valueFrom: { secretKeyRef: { name: open-monitor-checker-secrets, key: PROBE_TOKEN } } }
             - { name: CHECKER_REFRESH_INTERVAL, value: "30s" }
             - { name: CHECKER_DEFAULT_TIMEOUT_MS, value: "10000" }
             # Shared fleet: keep it off, or any tenant's monitor can probe
             # cluster-internal Services and pod IPs. Link-local and metadata
             # addresses are refused either way.
             - { name: CHECKER_ALLOW_PRIVATE_TARGETS, value: "false" }
-          envFrom:
-            - secretRef: { name: open-monitor-secrets }
           resources:
             requests: { cpu: 50m, memory: 32Mi }
             limits: { cpu: 200m, memory: 128Mi }

@@ -81,6 +81,8 @@ export const users = pgTable(
     role: userRoleEnum("role").notNull().default("viewer"),
     isActive: boolean("is_active").notNull().default(true),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    // Sessions signed in before this are refused. Set from the app clock, not SQL now().
+    sessionsValidAfter: timestamp("sessions_valid_after", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

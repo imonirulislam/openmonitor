@@ -31,10 +31,15 @@ source of truth for monitor state and emits events on transitions.
 | `CHECKER_DEFAULT_TIMEOUT_MS`  | `10000` (or as duration) |
 | `DATABASE_URL`                | unset — see below        |
 | `CHECKER_ALLOW_PRIVATE_TARGETS` | `false` — see below    |
+| `CHECKER_REQUIRE_HTTPS`       | unset — see below        |
 
 `PROBE_TOKEN` is the whole identity: the region is a property of the token, resolved
 server-side. Get one from Settings → Probe locations; it's shown once, because only its
 SHA-256 hash is stored. A lost token is rotated, not recovered.
+
+`API_URL` over `http://` sends the token and every result in the clear. The checker logs a
+warning at start when the host is not loopback or a single-label name (a compose or
+same-namespace service); `CHECKER_REQUIRE_HTTPS=1` turns the warning into a fatal.
 
 ## Target guard (SSRF)
 

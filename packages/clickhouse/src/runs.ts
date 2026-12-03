@@ -652,11 +652,6 @@ export async function p95ByMonitor(
   return { perMonitor, overall: !all || all.n === 0 ? null : all.p95 };
 }
 
-/** Wipe the table, so re-running the seed doesn't stack duplicate history. */
-export async function truncateRuns(): Promise<void> {
-  await ch().command({ query: "TRUNCATE TABLE IF EXISTS monitor_runs" });
-}
-
 export type RegionLatency = {
   region: string;
   p50: number;

@@ -6,6 +6,9 @@
 # instead of starting on a published value. Generate them with
 # ./deploy/gen-secrets.sh and copy them into .env. Needs Compose 2.24+ (!reset).
 #
+# The Postgres password is still the base file's: Postgres publishes no port
+# here, so it is reachable only from this compose network.
+#
 # The app ports stay on loopback from the base file; put a TLS reverse proxy on
 # the host in front of web (5001), api (5002), status-page (5003) and
 # marketing (5005).
@@ -14,23 +17,42 @@ services:
   postgres:
     ports: !reset []
 
+  # `default` becomes a password-protected admin, used only by migrate. The
+  # apps connect as om_app, which migrate creates with SELECT and INSERT on
+  # monitor_runs. Both are config or idempotent SQL, so an existing volume
+  # picks them up on the next `up`.
   clickhouse:
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set CLICKHOUSE_ADMIN_PASSWORD}
     ports: !reset []
 
   wsproxy:
     ports: !reset []
+
+  migrate:
+    environment:
+      CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set CLICKHOUSE_ADMIN_PASSWORD}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
+
+  # The seed plants a known-password admin and wipes the default workspace's
+  # incidents. Its DATABASE_URL host is `postgres`, which the seed's own guard
+  # allows, so it is disabled here instead.
+  seed:
+    command: ["sh", "-c", "echo 'the seed is disabled in docker-compose.prod.yml' >&2; exit 1"]
 
   api:
     environment:
       PROBE_API_KEY: ${PROBE_API_KEY:?set PROBE_API_KEY}
       CRON_SECRET: ${CRON_SECRET:?set CRON_SECRET}
       PAGE_UNLOCK_SECRET: ${PAGE_UNLOCK_SECRET:?set PAGE_UNLOCK_SECRET}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
       # The base file defaults this to the hosted domain; empty means unset.
       STATUS_PAGE_ROOT_DOMAIN: ${STATUS_PAGE_ROOT_DOMAIN:-}
 
   notifier:
     environment:
       CRON_SECRET: ${CRON_SECRET:?set CRON_SECRET}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
     ports: !reset []
 
   web:
@@ -38,6 +60,7 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
       AUTH_URL: ${AUTH_URL:?set AUTH_URL to the public https origin of the admin app}
       PROBE_API_KEY: ${PROBE_API_KEY:?set PROBE_API_KEY}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}
       STATUS_PAGE_ROOT_DOMAIN: ${STATUS_PAGE_ROOT_DOMAIN:-}
       # With AUTH_URL, the hosts a tenant may not claim as a custom domain.
       NEXT_PUBLIC_STATUS_PAGE_URL: ${NEXT_PUBLIC_STATUS_PAGE_URL:?set NEXT_PUBLIC_STATUS_PAGE_URL to the public status-page origin}
@@ -46,6 +69,12 @@ services:
       # nobody is an operator: shared probe locations are read-only and
       # Settings → System is hidden.
       OPERATOR_EMAILS: ${OPERATOR_EMAILS:-}
+
+  marketing:
+    build:
+      args:
+        NEXT_PUBLIC_APP_URL: ${AUTH_URL:?set AUTH_URL to the public https origin of the admin app}
+        NEXT_PUBLIC_STATUS_PAGE_URL: ${NEXT_PUBLIC_STATUS_PAGE_URL:?set NEXT_PUBLIC_STATUS_PAGE_URL to the public status-page origin}
 
   status-page:
     environment:

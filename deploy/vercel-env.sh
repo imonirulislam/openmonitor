@@ -67,7 +67,7 @@ value_for() {
   esac
 }
 
-VERCEL=(bunx vercel@latest)
+VERCEL=(bunx vercel@68.5.0)
 command -v vercel >/dev/null 2>&1 && VERCEL=(vercel)
 
 APPLY=0

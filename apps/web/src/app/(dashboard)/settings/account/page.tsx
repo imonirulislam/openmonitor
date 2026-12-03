@@ -17,12 +17,7 @@ import {
   SectionTitle,
 } from "@openmonitor/ui";
 import { isUuid, LIMITS } from "@openmonitor/validators";
-import {
-  acceptWorkspaceInvite,
-  changeOwnPassword,
-  declineWorkspaceInvite,
-  updateOwnProfile,
-} from "~/lib/actions/users";
+import { changeOwnPassword, declineWorkspaceInvite, updateOwnProfile } from "~/lib/actions/users";
 import { getCurrentUser, getCurrentWorkspace } from "~/lib/workspace";
 
 export default async function AccountSettingsPage() {
@@ -49,17 +44,14 @@ export default async function AccountSettingsPage() {
               </FormCardDescription>
             </FormCardHeader>
             <FormCardFooter>
-              <FormCardFooterInfo>Nothing is shared with them until you accept.</FormCardFooterInfo>
-              <div className="flex gap-2">
-                <form action={declineWorkspaceInvite.bind(null, invite.workspaceId)}>
-                  <Button variant="ghost" type="submit">
-                    Decline
-                  </Button>
-                </form>
-                <form action={acceptWorkspaceInvite.bind(null, invite.workspaceId)}>
-                  <Button type="submit">Accept</Button>
-                </form>
-              </div>
+              <FormCardFooterInfo>
+                To accept, open the invite link the workspace admin gave you.
+              </FormCardFooterInfo>
+              <form action={declineWorkspaceInvite.bind(null, invite.workspaceId)}>
+                <Button variant="ghost" type="submit">
+                  Decline
+                </Button>
+              </form>
             </FormCardFooter>
           </FormCard>
         ))}
@@ -123,7 +115,7 @@ export default async function AccountSettingsPage() {
           <FormCardHeader>
             <FormCardTitle>Change password</FormCardTitle>
             <FormCardDescription>
-              We don't store the new password in plaintext. Existing sessions stay valid.
+              Signs out every other session on this account. This browser stays signed in.
             </FormCardDescription>
           </FormCardHeader>
           <FormCardContent>

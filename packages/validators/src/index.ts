@@ -493,12 +493,68 @@ export function cssColor() {
     .regex(CSS_COLOR_RE, "Use a hex, rgb() or oklch() colour");
 }
 
-/** `<` alone stays legal (media range syntax); only a closing style tag is refused. */
+function decodeCssEscapes(css: string): string {
+  return css
+    .replace(/\\([0-9a-f]{1,6})[ \t\r\n\f]?/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+    })
+    .replace(/\\(\r\n|[\r\n\f])/g, "")
+    .replace(/\\([\s\S])/g, "$1");
+}
+
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
+}
+
+const CSS_LOADERS: readonly RegExp[] = [
+  /@import/,
+  /image-set\s*\(/,
+  // src() and image() take a bare string URL wherever url() is accepted.
+  /(?<![a-z0-9_-])src\s*\(/,
+  /(?<![a-z0-9_-])image\s*\(/,
+  /expression\s*\(/,
+  /(?<![a-z0-9_-])(?:-ms-)?behavior\s*:/,
+  /-moz-binding/,
+  // Every url( must open an inline image; anything else is a request to a host the tenant picks.
+  /(?<![a-z0-9_-])url\s*\((?!\s*["']?\s*data:image\/[a-z0-9.+-]+[;,])/,
+];
+
+/**
+ * Whether tenant CSS can sit in a <style> on the public page: it cannot close
+ * the element and cannot make a visitor's browser fetch anything.
+ *
+ * A comment can hide a token from this check or from the browser depending on
+ * whether it sits inside a string, so the text is tested with and without
+ * comments, each before and after escapes are decoded.
+ */
+export function isSafeCss(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > LIMITS.customCss) return false;
+  if (/<\/\s*style/i.test(value)) return false;
+  const decoded = decodeCssEscapes(value);
+  const variants = [
+    value,
+    decoded,
+    stripCssComments(value),
+    stripCssComments(decoded),
+    decodeCssEscapes(stripCssComments(value)),
+  ];
+  return !variants.some((variant) => {
+    const text = variant.toLowerCase();
+    return /<\/\s*style/.test(text) || CSS_LOADERS.some((re) => re.test(text));
+  });
+}
+
+/** `<` alone stays legal (media range syntax). Inline `url(data:image/...)` is the only url(). */
 export function safeCss() {
   return z
     .string()
     .max(LIMITS.customCss)
-    .refine((v) => !/<\/\s*style/i.test(v), "CSS cannot contain a closing </style> tag");
+    .refine((v) => !/<\/\s*style/i.test(v), "CSS cannot contain a closing </style> tag")
+    .refine(
+      isSafeCss,
+      "CSS cannot load external resources: no url() other than an inline data:image, and no @import or image-set()",
+    );
 }
 
 /** For text placed in a <style> element. `<\/` is the same CSS and cannot close the element. */

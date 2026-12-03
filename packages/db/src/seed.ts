@@ -1,7 +1,7 @@
 import "./load-env";
-import { randomBytes, scrypt as scryptCb } from "node:crypto";
+import { randomBytes, type ScryptOptions, scrypt as scryptCb } from "node:crypto";
 import { promisify } from "node:util";
-import { insertRuns, type ProbeRun, truncateRuns } from "@openmonitor/clickhouse";
+import { deleteRunsFor, insertRuns, type ProbeRun } from "@openmonitor/clickhouse";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { createDb } from "./client";
 import { hashProbeToken } from "./probe-token";
@@ -26,17 +26,45 @@ const scrypt = promisify(scryptCb) as (
   password: string,
   salt: Buffer,
   keylen: number,
+  options: ScryptOptions,
 ) => Promise<Buffer>;
 
-// Same scrypt format as packages/auth/src/password.ts. Kept in sync manually
-// because moving it into a shared package would create a circular dependency
-// (auth → db → auth).
+// Same scrypt format and user cost as packages/auth/src/password.ts. Kept in
+// sync manually because moving it into a shared package would create a circular
+// dependency (auth → db → auth).
+const SCRYPT = { N: 2 ** 15, r: 8, p: 1 };
+
 async function hashPassword(plain: string): Promise<string> {
   const salt = randomBytes(16);
-  const hash = await scrypt(plain, salt, 64);
-  return ["scrypt", "N=16384", "r=8", "p=1", salt.toString("base64"), hash.toString("base64")].join(
-    "$",
-  );
+  // Node's default maxmem (32 MiB) rejects N=2^15, r=8.
+  const hash = await scrypt(plain, salt, 64, { ...SCRYPT, maxmem: 256 * SCRYPT.N * SCRYPT.r });
+  return [
+    "scrypt",
+    `N=${SCRYPT.N}`,
+    `r=${SCRYPT.r}`,
+    `p=${SCRYPT.p}`,
+    salt.toString("base64"),
+    hash.toString("base64"),
+  ].join("$");
+}
+
+const SEED_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "postgres"]);
+
+// The seed wipes the default workspace's incidents and maintenances and plants
+// a known-password admin, so it only runs against a local database.
+function assertSeedTarget(databaseUrl: string): void {
+  if (process.env.SEED_ALLOW === "1") return;
+  let host: string;
+  try {
+    host = new URL(databaseUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    throw new Error("DATABASE_URL is not a URL; refusing to seed. Set SEED_ALLOW=1 to override.");
+  }
+  if (!SEED_HOSTS.has(host)) {
+    throw new Error(
+      `Refusing to seed ${host}: the seed only runs against localhost, 127.0.0.1, ::1 or postgres. Set SEED_ALLOW=1 to override.`,
+    );
+  }
 }
 
 /**
@@ -78,6 +106,7 @@ function clamp(n: number, min: number, max: number): number {
 async function main() {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL must be set");
+  assertSeedTarget(url);
 
   const db = createDb(url);
 
@@ -90,6 +119,7 @@ async function main() {
   // workspace alongside the renamed one — duplicate rows, broken slug-only
   // lookups on the public page).
   const SEED_WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
+  const SEED_REGION = "seed";
   const existingWs = await db
     .select({ id: workspaces.id })
     .from(workspaces)
@@ -115,22 +145,22 @@ async function main() {
   // ---------- Admin user + membership ----------
   const adminEmail = "admin@openmonitor.local";
   const adminPassword = "changeme";
-  const adminHash = await hashPassword(adminPassword);
 
-  const [admin] = await db
+  // An existing account keeps its password: re-seeding must not reset it to the published one.
+  const [createdAdmin] = await db
     .insert(users)
     .values({
       email: adminEmail,
       name: "OpenMonitor Admin",
       role: "admin",
-      passwordHash: adminHash,
+      passwordHash: await hashPassword(adminPassword),
       emailVerified: new Date(),
     })
-    .onConflictDoUpdate({
-      target: users.email,
-      set: { passwordHash: adminHash, role: "admin", updatedAt: new Date() },
-    })
+    .onConflictDoNothing({ target: users.email })
     .returning({ id: users.id });
+  const [admin] = createdAdmin
+    ? [createdAdmin]
+    : await db.select({ id: users.id }).from(users).where(eq(users.email, adminEmail)).limit(1);
   if (!admin) throw new Error("failed to create admin user");
 
   await db
@@ -215,6 +245,7 @@ async function main() {
   ];
 
   const probeLocationIds: string[] = [];
+  const createdRegions: string[] = [];
   for (const loc of seedLocations) {
     // Can't use onConflictDoUpdate here: the uniqueness rule is a partial index
     // (region WHERE workspace_id IS NULL), which ON CONFLICT can't target
@@ -226,10 +257,7 @@ async function main() {
       .limit(1);
 
     if (existing) {
-      await db
-        .update(probeLocations)
-        .set({ tokenHash: hashProbeToken(loc.token), name: loc.name, updatedAt: new Date() })
-        .where(eq(probeLocations.id, existing.id));
+      // Its token stays: a rotated token must survive a re-seed.
       probeLocationIds.push(existing.id);
     } else {
       const [row] = await db
@@ -243,6 +271,7 @@ async function main() {
         .returning({ id: probeLocations.id });
       if (!row) throw new Error(`failed to create probe location ${loc.region}`);
       probeLocationIds.push(row.id);
+      createdRegions.push(loc.region);
     }
   }
 
@@ -309,9 +338,15 @@ async function main() {
   }
 
   // ---------- Probe history (90 days, hourly) ----------
-  // Probe results live in ClickHouse. Wipe first so re-running the seed is
-  // idempotent rather than stacking another 90 days on top.
-  await truncateRuns();
+  // Probe results live in ClickHouse. Remove only what an earlier seed wrote —
+  // the seed monitors' rows under the synthetic "seed" region — so re-running
+  // doesn't stack another 90 days, and real probe history is never touched.
+  const seedSlugs = new Set(seedMonitors.map((m) => m.slug));
+  const seedMonitorRows = monitorRows.filter((m) => seedSlugs.has(m.slug));
+  await deleteRunsFor(
+    seedMonitorRows.map((m) => m.id),
+    SEED_REGION,
+  );
 
   // Per-monitor down/degraded days. Every monitor has at least one of each
   // somewhere in the 90-day window so the dashboards show real status
@@ -351,7 +386,7 @@ async function main() {
   const now = new Date();
   const lastRunPerMonitor = new Map<string, RunRow>();
 
-  for (const m of monitorRows) {
+  for (const m of seedMonitorRows) {
     const downDays = downDaysBySlug[m.slug] ?? new Set<number>();
     const degradedDays = degradedDaysBySlug[m.slug] ?? new Set<number>();
     const todayDegHours = todayDegradedHours[m.slug] ?? new Set<number>();
@@ -395,7 +430,7 @@ async function main() {
           latencyTlsMs: phases.tls,
           latencyTtfbMs: phases.ttfb,
           latencyTransferMs: phases.transfer,
-          region: "seed",
+          region: SEED_REGION,
           error: status === "down" ? "upstream timeout" : null,
           checkedAt,
         };
@@ -444,12 +479,10 @@ async function main() {
   }
 
   // ---------- Past incidents (resolved, with timeline updates) ----------
-  // Wipe prior seeded incidents so re-running is idempotent. We can't easily
-  // distinguish "seeded" from "real" so just wipe everything — this seed is
-  // for dev environments only.
-  await db.delete(incidentMonitors);
-  await db.delete(incidentUpdates);
-  await db.delete(incidents);
+  // Wipe the seed workspace's incidents so re-running is idempotent. Seeded
+  // and real ones can't be told apart, so everything in this workspace goes;
+  // updates and monitor links cascade. Other workspaces are left alone.
+  await db.delete(incidents).where(eq(incidents.workspaceId, workspaceId));
 
   type SeedIncident = {
     title: string;
@@ -637,8 +670,7 @@ async function main() {
   }
 
   // ---------- Maintenance ----------
-  await db.delete(maintenanceMonitors);
-  await db.delete(maintenances);
+  await db.delete(maintenances).where(eq(maintenances.workspaceId, workspaceId));
 
   // One past, one upcoming.
   const pastMaintStart = new Date(now);
@@ -695,11 +727,18 @@ async function main() {
   console.log(`Seeded ${seedMonitors.length} monitors with ${runs.length} probe results.`);
   console.log(`Seeded ${pastIncidentsSeed.length} past incidents + 1 active incident.`);
   console.log("Seeded 1 past maintenance + 1 upcoming maintenance.");
-  console.log(`Admin user: ${adminEmail} / ${adminPassword}  (CHANGE THIS BEFORE DEPLOYING)`);
   console.log(
-    `Seeded ${seedLocations.length} probe locations: ${seedLocations.map((l) => l.region).join(", ")}`,
+    createdAdmin
+      ? `Admin user: ${adminEmail} / ${adminPassword}  (CHANGE THIS BEFORE DEPLOYING)`
+      : `Admin user ${adminEmail} already existed; its password was left as it is.`,
   );
-  console.log("Probe tokens are omp_dev_<region>_change_me  (CHANGE THESE BEFORE DEPLOYING)");
+  if (createdRegions.length > 0) {
+    console.log(`Created probe locations: ${createdRegions.join(", ")}`);
+    console.log("Their tokens are omp_dev_<region>_change_me  (CHANGE THESE BEFORE DEPLOYING)");
+  }
+  if (createdRegions.length < seedLocations.length) {
+    console.log("Existing probe locations kept their tokens.");
+  }
 
   process.exit(0);
 }

@@ -120,10 +120,23 @@ outbound request is checked again at that sink with the same package.
 import them into client components — Next.js will fail the build, but be deliberate about
 the boundary.
 
+### 7. Sessions are revocable; secrets stay out of URLs and page payloads
+
+- A JWT can't be revoked at the edge. `apps/web` reads the session through the guards in
+  `~/lib/workspace` (`requireLiveSession()` underneath), never bare `auth()`: a deactivated
+  user or a session older than `users.sessions_valid_after` goes to `/session-expired`.
+- Anything that should sign other sessions out (password change, deactivation, invite
+  claim) sets `sessionsValidAfter: new Date()`. It is compared with the JWT's `authTime`.
+- An action that mints a secret (probe token, invite link) returns it as `useActionState`
+  state, shown once. Never in a redirect query string.
+- Stored secrets (Slack webhook URL, heartbeat token for viewers) are not selected into a
+  page payload.
+
 ## Roles
 
 `admin` > `editor` > `viewer`. Server actions check `requireEditor()` (refuses viewer).
 Add `requireAdmin()` only when there's an admin-only screen — don't pre-build the gate.
+`canEdit(role)` hides write controls in pages; it is not a guard, the action still checks.
 
 These are **per-workspace** roles, read from `workspace_members`. "admin" means admin of
 one tenant, and anyone who creates a workspace is an admin of it.

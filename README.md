@@ -108,6 +108,10 @@ Probe results live in ClickHouse rather than Postgres — a row costs ~2 bytes t
 database. To browse it: `docker compose --profile tools up -d ch-ui`, then
 http://localhost:5436 and add a connection to `http://clickhouse:8123`.
 
+The seed only runs against a local database (`localhost` or the compose `postgres` host).
+Re-running it keeps an existing admin's password and existing probe tokens, and replaces only
+its own synthetic probe history.
+
 Default seeded admin: `admin@openmonitor.local` / `changeme`.
 
 **Settings → System** is operator-only: it appears for emails listed in `OPERATOR_EMAILS`

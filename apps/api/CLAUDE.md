@@ -51,6 +51,14 @@ dashboard's System page uses `PROBE_API_KEY`, and a hosted scheduler sends `CRON
   `lib/public-query.ts`, and incidents/maintenances scoped through `lib/page-scope.ts`. A
   host that names a page (custom domain or subdomain) decides it; slugs sent alongside must
   agree or the lookup 404s. Anything behind a password is sent `private, no-store`.
+- **The unlock token travels as `Authorization: Bearer`.** `?unlock=` is still read as a
+  fallback for older status-page builds; don't add new callers of it. The token is signed
+  over the page's password hash, so changing or clearing the password revokes it.
+- **Access logs carry no secrets.** `lib/log-line.ts` strips every query string and the
+  token in `/v1/heartbeats/<token>`. A new route with a secret in its path adds a rule there.
+- **`/v1/status` is bounded.** 50 active and 50 past incidents, each with its opening update
+  and the 20 latest (`updateCount` has the real total). `affected` lists only monitors the
+  page shows, under the page component's name, never the monitor's internal one.
 - **Cross-origin browsers get reads only.** CORS allows GET/HEAD/OPTIONS; `app.ts` also sets
   the security headers and the request body limits (64 KiB, 16 KiB on unlock, 1 MiB on
   heartbeats, whose body is never read).

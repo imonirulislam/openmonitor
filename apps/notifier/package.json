@@ -11,15 +11,15 @@
     "lint:types": "tsgolint --tsconfig tsconfig.json"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.1",
+    "@hono/node-server": "^2.1.11",
     "@openmonitor/clickhouse": "workspace:*",
     "@openmonitor/db": "workspace:*",
     "@openmonitor/diagnostics": "workspace:*",
     "@openmonitor/notifications": "workspace:*",
     "dotenv": "^16.4.5",
-    "hono": "^4.13.2",
+    "hono": "^4.13.23",
     "tsx": "^4.19.0",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@openmonitor/tsconfig": "workspace:*",

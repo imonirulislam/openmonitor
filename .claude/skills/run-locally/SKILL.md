@@ -104,6 +104,14 @@ migrations before any schema-reading service starts, so this works on an empty v
 with no manual step. Seeding is behind a profile so a real deployment never gets the
 known-password admin user.
 
+- The seed refuses a `DATABASE_URL` host other than `localhost`, `127.0.0.1`, `::1` or
+  `postgres` (`SEED_ALLOW=1` overrides). Re-running it keeps an existing admin password and
+  existing probe tokens, and deletes only its own `seed`-region rows in ClickHouse.
+- ClickHouse: `migrate` signs in as `default` and creates `om_app` (SELECT, INSERT on
+  `monitor_runs`); the containers connect as that. Host-side `bun run dev` needs no
+  ClickHouse credentials in `.env` and connects as `default`.
+- Containers run as a non-root user; image tags are pinned to exact versions.
+
 Slower iteration than `bun run dev` for TS apps, but useful for verifying the
 production build path.
 

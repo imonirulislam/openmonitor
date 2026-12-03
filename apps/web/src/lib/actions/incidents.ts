@@ -1,6 +1,6 @@
 "use server";
 
-import { and, db, eq, inArray, nextIncidentNumber, schema } from "@openmonitor/db";
+import { and, db, eq, inArray, nextIncidentNumber, schema, sql } from "@openmonitor/db";
 import { withToastRedirect } from "@openmonitor/ui";
 import { longText, title, uuidList } from "@openmonitor/validators";
 import { revalidatePath } from "next/cache";
@@ -20,6 +20,8 @@ const createIncidentSchema = z.object({
   message: longText(),
   monitorIds: uuidList().default([]),
 });
+
+const MAX_UPDATES_PER_INCIDENT = 200;
 
 const updateSchema = z.object({
   status: z.enum(["investigating", "identified", "monitoring", "resolved"]),
@@ -148,15 +150,24 @@ export async function postIncidentUpdate(incidentId: string, formData: FormData)
   );
 
   const incidentTitle = await db().transaction(async (tx) => {
-    // Verify the incident lives in the current workspace.
+    // Verify the incident lives in the current workspace. Locked so two posts can't both pass the cap.
     const [incident] = await tx
       .select()
       .from(schema.incidents)
       .where(
         and(eq(schema.incidents.id, incidentId), eq(schema.incidents.workspaceId, ws.workspaceId)),
       )
-      .limit(1);
+      .limit(1)
+      .for("update");
     if (!incident) throw new Error("incident not found in workspace");
+
+    const [posted] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.incidentUpdates)
+      .where(eq(schema.incidentUpdates.incidentId, incidentId));
+    // The one update still let through closes the incident, so a full one can't be stuck open.
+    const closes = parsed.status === "resolved" && incident.status !== "resolved";
+    if ((posted?.n ?? 0) >= MAX_UPDATES_PER_INCIDENT && !closes) return null;
 
     await tx.insert(schema.incidentUpdates).values({
       incidentId,
@@ -201,6 +212,16 @@ export async function postIncidentUpdate(incidentId: string, formData: FormData)
     });
     return incident.title;
   });
+
+  if (incidentTitle === null) {
+    redirect(
+      withToastRedirect(
+        `/incidents/${addr}`,
+        `This incident has reached ${MAX_UPDATES_PER_INCIDENT} updates. Resolve it and open a new one.`,
+        "error",
+      ),
+    );
+  }
 
   await logAudit({
     workspaceId: ws.workspaceId,

@@ -1,12 +1,42 @@
+import { secureCookies } from "@openmonitor/auth/edge";
 import type { UserRole } from "@openmonitor/db";
 import { and, asc, db, eq, isReservedSlug, schema, sql } from "@openmonitor/db";
 import { dnsLabelSlug, isUuid } from "@openmonitor/validators";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { cache } from "react";
 import { auth } from "~/auth";
 
-const COOKIE_NAME = "openmonitor_workspace_id";
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+const WORKSPACE_COOKIE = "openmonitor_workspace_id";
+
+/** Either name the workspace cookie can have, whatever the scheme is now. */
+export function isWorkspaceCookie(name: string): boolean {
+  return name === WORKSPACE_COOKIE || name === `__Host-${WORKSPACE_COOKIE}`;
+}
+
+/**
+ * The workspace-switcher cookie. `__Host-` over https, so a tenant status page
+ * on a sibling subdomain can't plant one. Clearing it needs `path` and `secure`
+ * too: the browser ignores a `__Host-` removal without them.
+ */
+export function workspaceCookie() {
+  const secure = secureCookies();
+  return {
+    name: secure ? `__Host-${WORKSPACE_COOKIE}` : WORKSPACE_COOKIE,
+    options: {
+      httpOnly: true,
+      sameSite: "lax",
+      secure,
+      path: "/",
+      maxAge: 60 * 60 * 24 * 365,
+    },
+  } as const;
+}
+
+/** UI hiding only. Server actions still call `requireEditor()`. */
+export function canEdit(role: UserRole): boolean {
+  return role !== "viewer";
+}
 
 /**
  * A slug being claimed: it becomes a hostname under STATUS_PAGE_ROOT_DOMAIN.
@@ -36,11 +66,63 @@ export type CurrentWorkspace = {
   email: string;
 };
 
+const loadUser = cache(async (userId: string) => {
+  const [user] = await db()
+    .select({
+      id: schema.users.id,
+      email: schema.users.email,
+      name: schema.users.name,
+      image: schema.users.image,
+      lastLoginAt: schema.users.lastLoginAt,
+      createdAt: schema.users.createdAt,
+      isActive: schema.users.isActive,
+      sessionsValidAfter: schema.users.sessionsValidAfter,
+    })
+    .from(schema.users)
+    .where(eq(schema.users.id, userId))
+    .limit(1);
+  return user ?? null;
+});
+
+type LiveUser = NonNullable<Awaited<ReturnType<typeof loadUser>>>;
+
+/**
+ * The JWT alone can't be revoked and the edge middleware has no database, so
+ * this is where a deactivated account or a session older than
+ * `sessionsValidAfter` stops working. `authTime` is compared, never `iat`:
+ * Auth.js re-issues the token on every read.
+ */
+export async function sessionState(): Promise<
+  | { status: "none" }
+  | { status: "revoked" }
+  | { status: "live"; user: LiveUser; signInWorkspaceId: string | undefined }
+> {
+  const session = await auth();
+  if (!session?.user?.id) return { status: "none" };
+  const user = await loadUser(session.user.id);
+  if (!user?.isActive) return { status: "revoked" };
+  if (user.sessionsValidAfter && (session.authTime ?? 0) < user.sessionsValidAfter.getTime()) {
+    return { status: "revoked" };
+  }
+  return { status: "live", user, signInWorkspaceId: session.user.workspaceId };
+}
+
+/** The signed-in user's row, or null when signed out. A revoked session is sent to /session-expired. */
+export async function requireLiveSession(): Promise<LiveUser | null> {
+  return (await liveSession())?.user ?? null;
+}
+
+async function liveSession() {
+  const state = await sessionState();
+  if (state.status === "revoked") redirect("/session-expired");
+  return state.status === "live" ? state : null;
+}
+
 /**
  * Resolve the current workspace, or null when there is no usable session.
  *
  * Order of preference:
- *   1. The `openmonitor_workspace_id` cookie (set by the workspace switcher),
+ *   1. The workspace cookie (set by the workspace switcher),
  *      if the signed-in user is actually a member of that workspace.
  *   2. The `workspaceId` baked into the session at sign-in.
  *
@@ -48,21 +130,22 @@ export type CurrentWorkspace = {
  * stale after a switch or a role change.
  */
 export async function getCurrentWorkspaceOrNull(): Promise<CurrentWorkspace | null> {
-  const session = await auth();
-  if (!session?.user?.id || !session.user.email) return null;
-  const identity = { userId: session.user.id, email: session.user.email };
+  const live = await liveSession();
+  if (!live) return null;
+  const identity = { userId: live.user.id, email: live.user.email };
+  const { signInWorkspaceId } = live;
 
   const cookieStore = await cookies();
-  const override = cookieStore.get(COOKIE_NAME)?.value;
+  const override = cookieStore.get(workspaceCookie().name)?.value;
 
   if (override && isUuid(override)) {
     const m = await membership(identity.userId, override);
     if (m) return { workspaceId: override, role: m.role, ...identity };
   }
 
-  if (session.user.workspaceId) {
-    const m = await membership(identity.userId, session.user.workspaceId);
-    if (m) return { workspaceId: session.user.workspaceId, role: m.role, ...identity };
+  if (signInWorkspaceId) {
+    const m = await membership(identity.userId, signInWorkspaceId);
+    if (m) return { workspaceId: signInWorkspaceId, role: m.role, ...identity };
   }
 
   // The sign-in workspace was deleted or left; any remaining membership will do.
@@ -111,20 +194,7 @@ export async function getCurrentUser(): Promise<{
   lastLoginAt: Date | null;
   createdAt: Date;
 }> {
-  const session = await auth();
-  if (!session?.user?.id) redirect("/login");
-  const [user] = await db()
-    .select({
-      id: schema.users.id,
-      email: schema.users.email,
-      name: schema.users.name,
-      image: schema.users.image,
-      lastLoginAt: schema.users.lastLoginAt,
-      createdAt: schema.users.createdAt,
-    })
-    .from(schema.users)
-    .where(eq(schema.users.id, session.user.id))
-    .limit(1);
+  const user = await requireLiveSession();
   if (!user) redirect("/login");
   return user;
 }
@@ -159,8 +229,8 @@ export async function getCurrentWorkspaceId(): Promise<string> {
 export async function getUserWorkspaces(): Promise<
   Array<{ id: string; slug: string; name: string; role: UserRole }>
 > {
-  const session = await auth();
-  if (!session?.user?.id) return [];
+  const user = await requireLiveSession();
+  if (!user) return [];
   return await db()
     .select({
       id: schema.workspaces.id,
@@ -170,8 +240,5 @@ export async function getUserWorkspaces(): Promise<
     })
     .from(schema.workspaceMembers)
     .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.workspaceMembers.workspaceId))
-    .where(eq(schema.workspaceMembers.userId, session.user.id));
+    .where(eq(schema.workspaceMembers.userId, user.id));
 }
-
-export const WORKSPACE_COOKIE_NAME = COOKIE_NAME;
-export const WORKSPACE_COOKIE_MAX_AGE = COOKIE_MAX_AGE;

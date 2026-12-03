@@ -23,6 +23,41 @@ export const statusRoutes = new Hono();
 // rrule walks from dtstart, so even a cheap rule costs one step per period since then.
 const MAX_RECURRENCE_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 
+const MAX_INCIDENTS = 50;
+const MAX_UPDATES_PER_INCIDENT = 20;
+
+function recentUpdates(conn: ReturnType<typeof db>, incidentIds: string[]) {
+  const rankedUpdates = conn
+    .select({
+      incidentId: schema.incidentUpdates.incidentId,
+      status: schema.incidentUpdates.status,
+      message: schema.incidentUpdates.message,
+      createdAt: schema.incidentUpdates.createdAt,
+      fromLatest:
+        sql<number>`row_number() over (partition by ${schema.incidentUpdates.incidentId} order by ${schema.incidentUpdates.createdAt} desc, ${schema.incidentUpdates.id} desc)`.as(
+          "from_latest",
+        ),
+      fromFirst:
+        sql<number>`row_number() over (partition by ${schema.incidentUpdates.incidentId} order by ${schema.incidentUpdates.createdAt} asc, ${schema.incidentUpdates.id} asc)`.as(
+          "from_first",
+        ),
+      total:
+        sql<number>`(count(*) over (partition by ${schema.incidentUpdates.incidentId}))::int`.as(
+          "total",
+        ),
+    })
+    .from(schema.incidentUpdates)
+    .where(inArray(schema.incidentUpdates.incidentId, incidentIds))
+    .as("ranked_updates");
+  return conn
+    .select()
+    .from(rankedUpdates)
+    .where(
+      sql`${rankedUpdates.fromLatest} <= ${MAX_UPDATES_PER_INCIDENT} or ${rankedUpdates.fromFirst} = 1`,
+    )
+    .orderBy(asc(rankedUpdates.createdAt), desc(rankedUpdates.fromLatest));
+}
+
 statusRoutes.get("/v1/status", publicQuery, async (c) => {
   const q = c.req.valid("query");
   const conn = db();
@@ -49,6 +84,7 @@ statusRoutes.get("/v1/status", publicQuery, async (c) => {
       id: schema.pageComponents.id,
       type: schema.pageComponents.type,
       surface: schema.pageComponents.surface,
+      monitorId: schema.pageComponents.monitorId,
       monitorSlug: schema.monitors.slug,
       monitorEnabled: schema.monitors.enabled,
       name: schema.pageComponents.name,
@@ -111,7 +147,8 @@ statusRoutes.get("/v1/status", publicQuery, async (c) => {
         inArray(schema.incidents.id, pageIncidentIdsSubquery),
       ),
     )
-    .orderBy(desc(schema.incidents.startedAt));
+    .orderBy(desc(schema.incidents.startedAt))
+    .limit(MAX_INCIDENTS);
 
   // Past resolved incidents — last 30 days, for the events feed. Same scope.
   const pastIncidents = await conn
@@ -125,25 +162,20 @@ statusRoutes.get("/v1/status", publicQuery, async (c) => {
         inArray(schema.incidents.id, pageIncidentIdsSubquery),
       ),
     )
-    .orderBy(desc(schema.incidents.startedAt));
+    .orderBy(desc(schema.incidents.startedAt))
+    .limit(MAX_INCIDENTS);
 
   const allIncidents = [...activeIncidents, ...pastIncidents];
   const incidentIds = allIncidents.map((i) => i.id);
 
-  // All updates for the involved incidents.
-  const allUpdates =
-    incidentIds.length > 0
-      ? await conn
-          .select()
-          .from(schema.incidentUpdates)
-          .where(inArray(schema.incidentUpdates.incidentId, incidentIds))
-          .orderBy(asc(schema.incidentUpdates.createdAt))
-      : [];
+  // The opening update plus the most recent ones; a long incident is cut in the middle.
+  const allUpdates = incidentIds.length > 0 ? await recentUpdates(conn, incidentIds) : [];
 
   const updatesByIncident = new Map<
     string,
     Array<{ status: string; message: string; createdAt: string }>
   >();
+  const updateCountByIncident = new Map<string, number>();
   for (const u of allUpdates) {
     const list = updatesByIncident.get(u.incidentId) ?? [];
     list.push({
@@ -152,25 +184,41 @@ statusRoutes.get("/v1/status", publicQuery, async (c) => {
       createdAt: u.createdAt.toISOString(),
     });
     updatesByIncident.set(u.incidentId, list);
+    updateCountByIncident.set(u.incidentId, u.total);
   }
 
+  // `affected` names only monitors this page shows, under the name the page gives them.
+  const affectedByMonitorId = new Map<string, { slug: string; name: string }>();
+  for (const c of visibleComponents) {
+    if (c.type !== "monitor" || !c.monitorId || !c.monitorSlug) continue;
+    if (!affectedByMonitorId.has(c.monitorId)) {
+      affectedByMonitorId.set(c.monitorId, { slug: c.monitorSlug, name: c.name });
+    }
+  }
+  const affectedMonitorIds = scopeMonitorIds.filter((id) => affectedByMonitorId.has(id));
+
   const incidentMonitorRows =
-    incidentIds.length > 0
+    incidentIds.length > 0 && affectedMonitorIds.length > 0
       ? await conn
           .select({
             incidentId: schema.incidentMonitors.incidentId,
-            slug: schema.monitors.slug,
-            name: schema.monitors.name,
+            monitorId: schema.incidentMonitors.monitorId,
           })
           .from(schema.incidentMonitors)
-          .innerJoin(schema.monitors, eq(schema.monitors.id, schema.incidentMonitors.monitorId))
-          .where(inArray(schema.incidentMonitors.incidentId, incidentIds))
+          .where(
+            and(
+              inArray(schema.incidentMonitors.incidentId, incidentIds),
+              inArray(schema.incidentMonitors.monitorId, affectedMonitorIds),
+            ),
+          )
       : [];
 
   const monitorsByIncident = new Map<string, Array<{ slug: string; name: string }>>();
   for (const r of incidentMonitorRows) {
+    const monitor = affectedByMonitorId.get(r.monitorId);
+    if (!monitor) continue;
     const list = monitorsByIncident.get(r.incidentId) ?? [];
-    list.push({ slug: r.slug, name: r.name });
+    list.push(monitor);
     monitorsByIncident.set(r.incidentId, list);
   }
 
@@ -185,6 +233,7 @@ statusRoutes.get("/v1/status", publicQuery, async (c) => {
       resolvedAt: i.resolvedAt?.toISOString() ?? null,
       affected: monitorsByIncident.get(i.id) ?? [],
       updates,
+      updateCount: updateCountByIncident.get(i.id) ?? updates.length,
       latestUpdate: updates[updates.length - 1]?.message ?? null,
     };
   };
@@ -223,22 +272,27 @@ statusRoutes.get("/v1/status", publicQuery, async (c) => {
 
   const maintenanceIds = [...upcomingMaintenance, ...pastMaintenance].map((m) => m.id);
   const maintenanceMonitorRows =
-    maintenanceIds.length > 0
+    maintenanceIds.length > 0 && affectedMonitorIds.length > 0
       ? await conn
           .select({
             maintenanceId: schema.maintenanceMonitors.maintenanceId,
-            slug: schema.monitors.slug,
-            name: schema.monitors.name,
+            monitorId: schema.maintenanceMonitors.monitorId,
           })
           .from(schema.maintenanceMonitors)
-          .innerJoin(schema.monitors, eq(schema.monitors.id, schema.maintenanceMonitors.monitorId))
-          .where(inArray(schema.maintenanceMonitors.maintenanceId, maintenanceIds))
+          .where(
+            and(
+              inArray(schema.maintenanceMonitors.maintenanceId, maintenanceIds),
+              inArray(schema.maintenanceMonitors.monitorId, affectedMonitorIds),
+            ),
+          )
       : [];
 
   const monitorsByMaintenance = new Map<string, Array<{ slug: string; name: string }>>();
   for (const r of maintenanceMonitorRows) {
+    const monitor = affectedByMonitorId.get(r.monitorId);
+    if (!monitor) continue;
     const list = monitorsByMaintenance.get(r.maintenanceId) ?? [];
-    list.push({ slug: r.slug, name: r.name });
+    list.push(monitor);
     monitorsByMaintenance.set(r.maintenanceId, list);
   }
 

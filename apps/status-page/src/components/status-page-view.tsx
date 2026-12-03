@@ -22,7 +22,7 @@ import {
   StatusTitle,
   type StatusVariant,
 } from "@openmonitor/ui";
-import { escapeStyleText, isCssColor } from "@openmonitor/validators";
+import { escapeStyleText, isCssColor, isSafeCss } from "@openmonitor/validators";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { MonitorRow } from "~/components/monitor-row";
@@ -149,7 +149,7 @@ export async function StatusPageView({
     <LocalTzHistories
       slugs={monitorComponents.map((c) => c.monitorSlug)}
       serverTz={histories[0]?.tz ?? "UTC"}
-      scope={{ workspace, page, host, unlock }}
+      scope={{ workspace, page }}
     >
       <main className="mx-auto flex w-full max-w-3xl flex-col gap-12 px-4 py-10 sm:py-14">
         <BrandingHead branding={summary.page} />
@@ -282,8 +282,8 @@ function ComponentGroup({
 
 /**
  * Inline <style> with branding overrides. Both values are tenant input and
- * rows written before validation are served as stored, so the colour is
- * re-checked and the text escaped here rather than trusted.
+ * rows written before validation are served as stored, so both are re-checked
+ * here: a colour or stylesheet that fails is left out whole, not repaired.
  */
 function BrandingHead({
   branding,
@@ -293,7 +293,8 @@ function BrandingHead({
   const primaryRule = isCssColor(branding.primaryColor)
     ? `:root { --color-primary: ${branding.primaryColor}; --color-accent: ${branding.primaryColor}; }`
     : "";
-  const css = [primaryRule, branding.customCss ?? ""].filter(Boolean).join("\n");
+  const customCss = isSafeCss(branding.customCss) ? branding.customCss : "";
+  const css = [primaryRule, customCss].filter(Boolean).join("\n");
   if (!css) return null;
   return <style suppressHydrationWarning>{escapeStyleText(css)}</style>;
 }

@@ -5,23 +5,37 @@ import Link from "next/link";
 import { signIn } from "~/auth";
 import { signupsEnabled } from "~/lib/signups";
 
-export default function LoginPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ error?: string; code?: string; callbackUrl?: string }>;
-}) {
+type LoginParams = {
+  error?: string | string[];
+  code?: string | string[];
+  callbackUrl?: string | string[];
+};
+
+const RATE_LIMITED = "Too many sign-in attempts. Try again in a few minutes.";
+
+// Fixed strings only: the query value is attacker-chosen and never rendered.
+const ERROR_MESSAGES = new Map([
+  ["CredentialsSignin", "Invalid email or password"],
+  ["SessionExpired", "Your session has ended. Sign in again."],
+  ["AccessDenied", "This account is not allowed to sign in."],
+  ["Configuration", "Sign-in is not available right now."],
+  ["Verification", "That sign-in link is no longer valid."],
+]);
+
+function errorMessage({ error, code }: LoginParams): string | null {
+  if (code === "rate_limited") return RATE_LIMITED;
+  if (error === undefined) return null;
+  return (typeof error === "string" && ERROR_MESSAGES.get(error)) || "Sign-in failed";
+}
+
+export default function LoginPage({ searchParams }: { searchParams: Promise<LoginParams> }) {
   return <LoginForm searchParamsPromise={searchParams} />;
 }
 
-async function LoginForm({
-  searchParamsPromise,
-}: {
-  searchParamsPromise: Promise<{ error?: string; code?: string; callbackUrl?: string }>;
-}) {
+async function LoginForm({ searchParamsPromise }: { searchParamsPromise: Promise<LoginParams> }) {
   const params = await searchParamsPromise;
-  const error = params.error;
-  const rateLimited = params.code === "rate_limited";
-  const callbackUrl = params.callbackUrl ?? "/";
+  const error = errorMessage(params);
+  const callbackUrl = typeof params.callbackUrl === "string" ? params.callbackUrl : "/";
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-sm flex-col justify-center px-6">
@@ -71,15 +85,7 @@ async function LoginForm({
                 required
               />
             </div>
-            {error ? (
-              <p className="text-destructive text-sm">
-                {rateLimited
-                  ? "Too many sign-in attempts. Try again in a few minutes."
-                  : error === "CredentialsSignin"
-                    ? "Invalid email or password"
-                    : error}
-              </p>
-            ) : null}
+            {error ? <p className="text-destructive text-sm">{error}</p> : null}
             <Button type="submit">Sign in</Button>
             {signupsEnabled() ? (
               <p className="text-muted-foreground text-center text-xs">

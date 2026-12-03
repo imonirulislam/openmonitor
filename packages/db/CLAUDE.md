@@ -88,3 +88,13 @@ migrations, because `0013` and `0014` attach triggers that call it. Keep that or
 ## Seed
 
 `src/seed.ts` is idempotent — re-running it should not duplicate rows. Use `onConflictDoNothing` or `onConflictDoUpdate` for every insert.
+
+- **Local only.** It refuses any `DATABASE_URL` host but `localhost`, `127.0.0.1`, `::1` or
+  `postgres`; `SEED_ALLOW=1` overrides.
+- **Never the whole table.** It deletes only the seed monitors' ClickHouse rows under region
+  `seed` (`deleteRunsFor`). A `TRUNCATE` here wiped real local history once.
+- **Never credentials that exist.** An existing admin keeps its `passwordHash`, an existing
+  location its `tokenHash`. Only rows the seed creates get the published dev values.
+- Incidents and maintenances are wiped for the seed workspace only.
+- `hashPassword` is a copy of `@openmonitor/auth/password` (auth depends on db). Keep N/r/p
+  and the format in step with it.

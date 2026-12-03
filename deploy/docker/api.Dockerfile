@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM oven/bun:1-alpine AS base
+FROM oven/bun:1.3.14-alpine AS base
 WORKDIR /repo
 
 FROM base AS deps
@@ -16,15 +16,17 @@ COPY apps/api/package.json ./apps/api/
 # Only the manifests this service needs are copied, so the install stays small.
 RUN bun install
 
-FROM node:22-alpine AS runner
+FROM node:22.23.5-alpine AS runner
 WORKDIR /repo
 ENV NODE_ENV=production
 # /repo from deps is just manifests + the per-workspace node_modules symlink
 # farms; copying it whole keeps those relative links valid. Source is layered on
 # top afterwards (.dockerignore keeps node_modules out of the build context).
 COPY --from=deps /repo ./
-COPY packages ./packages
-COPY apps/api ./apps/api
+# --chown so a restrictive file mode in the build context can't lock the runtime user out.
+COPY --chown=node:node packages ./packages
+COPY --chown=node:node apps/api ./apps/api
 WORKDIR /repo/apps/api
+USER node
 EXPOSE 5002
 CMD ["/repo/node_modules/.bin/tsx", "src/index.ts"]

@@ -9,6 +9,17 @@ actions.
 - `src/middleware.ts` runs `auth` against every non-API route — unauthenticated users get
   redirected to `/login`.
 - The auth config in `@openmonitor/auth` controls providers. Add SSO there, not here.
+- The middleware only proves the JWT is signed. Revocation (deactivated user, password change)
+  is `requireLiveSession()` in `~/lib/workspace`, which `getCurrentWorkspace*`, `getCurrentUser`
+  and every `require*` guard pass through. A server action or page that calls `auth()` directly
+  skips it: use `requireLiveSession()` instead.
+- A revoked session is redirected to `/session-expired`, a route handler that clears the session
+  and workspace cookies and lands on `/login?error=SessionExpired`. It is outside the auth
+  wrapper in the middleware and leaves a live session alone.
+- The workspace cookie comes from `workspaceCookie()` (`__Host-` over https). Clear it with
+  `delete({ name, path, secure })`; a bare `delete(name)` drops Secure and the browser ignores it.
+- `/login` maps `?error=` to fixed strings. Add a code to `ERROR_MESSAGES` there, never render
+  the query value.
 
 ## Server actions
 
@@ -18,8 +29,8 @@ actions.
   3. Wrap multi-row writes in `db().transaction(...)`.
   4. **Insert into `events`** in the same transaction when the change should fire a notification.
   5. Call `revalidatePath` for any pages whose data changed.
-- Don't put write logic in route handlers under `src/app/api/`. The only route handler is
-  `app/api/auth/[...nextauth]/route.ts` (Auth.js).
+- Don't put write logic in route handlers under `src/app/api/`. The only route handlers are
+  `app/api/auth/[...nextauth]/route.ts` (Auth.js) and `app/session-expired/route.ts`.
 
 ## Roles
 
@@ -31,7 +42,18 @@ These are per-workspace roles, re-read from `workspace_members` by the guards in
 `~/lib/workspace`. Never read `session.user.role` or `session.user.workspaceId` outside that
 file — `workspace-scope.test.ts` fails on it.
 
-- `requireEditor()` blocks viewers.
+- `requireEditor()` blocks viewers. `canEdit(role)` is the same test for hiding controls in the
+  UI; it is not a guard.
+- Stored secrets (Slack webhook URL; the heartbeat token for viewers) are never selected into a
+  page payload.
+- An action that mints a secret (probe token, invite link) returns it as `useActionState` state,
+  shown once. Never in a redirect query string.
+- Invites always return a one-time link. An owned account gets a `join` link; accepting takes
+  the link plus that account's session or password, never a session alone (emails are
+  unverified) and never a direct add.
+- The invite page shows the inviter whether an email has an account. Accepted, not hidden.
+- `createWorkspace` follows `SIGNUPS_ENABLED` (operators exempt) and is capped at 10 workspaces
+  per user. A workspace always keeps one admin.
 - `requireAdmin()` gates member and workspace management. Audit logs are admin-only.
 - Settings → System and account deactivation are operator-only (`isOperator()` in
   `~/lib/operator`), not a workspace role.

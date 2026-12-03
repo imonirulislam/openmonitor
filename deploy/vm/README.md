@@ -156,9 +156,17 @@ Then set on the `web` and `api` Vercel projects:
 
 ```
 CLICKHOUSE_URL=https://<CLICKHOUSE_HOSTNAME>
-CLICKHOUSE_USER=…
+CLICKHOUSE_USER=…          # the app account, never CLICKHOUSE_ADMIN_*
 CLICKHOUSE_PASSWORD=…
 ```
+
+- `CLICKHOUSE_ADMIN_*` is the account the image creates: DDL and user management, used by
+  `migrate` here and by the GitHub migrate job.
+- `CLICKHOUSE_USER`/`PASSWORD` is the app account `migrate` creates: `SELECT, INSERT` on
+  `monitor_runs`. The notifier on this box and the Vercel projects use it.
+- Upgrading a box set up before the split: rename the old pair to `CLICKHOUSE_ADMIN_*` in
+  `deploy/vm/.env`, add a new `CLICKHOUSE_USER="om_app"` and password, `up -d --build`, then
+  update Vercel and the GitHub secrets. The old account stays valid until you change it.
 
 ## 7. Check it
 
@@ -180,13 +188,13 @@ By default it binds to loopback only — reach it over a tunnel:
 ssh -L 5436:127.0.0.1:5436 om@host   # then http://localhost:5436
 ```
 
-Sign in with the ClickHouse credentials.
+Sign in with the ClickHouse credentials — the app account to browse, the admin one to change anything.
 
 To put it on a hostname instead, point an A record at this box and drop in a vhost:
 
 ```bash
 cp deploy/vm/conf.d/chui.caddy.example deploy/vm/conf.d/chui.caddy
-docker run --rm caddy:2-alpine caddy hash-password --plaintext 'a long password'
+docker run --rm caddy:2.11.9-alpine caddy hash-password --plaintext 'a long password'
 $EDITOR deploy/vm/conf.d/chui.caddy    # set the hostname and paste the hash
 docker compose -f deploy/vm/docker-compose.yml --env-file deploy/vm/.env up -d caddy
 ```

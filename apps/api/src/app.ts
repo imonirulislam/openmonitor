@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
 import { env } from "./env";
+import { redactLogLine } from "./lib/log-line";
 import { badgeRoutes } from "./routes/badges";
 import { feedRoutes } from "./routes/feed";
 import { heartbeatRoutes } from "./routes/heartbeats";
@@ -38,7 +39,7 @@ const noStore: MiddlewareHandler = async (c, next) => {
 export function createApp() {
   const app = new Hono();
 
-  app.use(logger());
+  app.use(logger((line) => console.log(redactLogLine(line))));
   app.use(
     secureHeaders({
       contentSecurityPolicy: {

@@ -25,8 +25,8 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 
 const schema = z.object({
-  degradedAfterMs: z.coerce.number().int().min(0).max(120_000).optional(),
-  timeoutMs: z.coerce.number().int().min(500).max(120_000),
+  degradedAfterMs: z.coerce.number<number>().int().min(0).max(120_000).optional(),
+  timeoutMs: z.coerce.number<number>().int().min(500).max(120_000),
 });
 
 export type ResponseTimeFormValues = z.infer<typeof schema>;

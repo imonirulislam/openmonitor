@@ -1,8 +1,8 @@
 import { safeLinkUrl } from "@openmonitor/validators";
 import { GithubIcon } from "lucide-react";
+import { publicApiOrigin } from "~/lib/runtime-env";
 import { TimeZoneLabel } from "./time-zone-label";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5002";
 const REPO_URL = process.env.NEXT_PUBLIC_REPO_URL ?? "https://github.com/imonirulislam/openmonitor";
 const MARKETING_URL = process.env.NEXT_PUBLIC_MARKETING_URL ?? "https://openmonitor.app";
 
@@ -28,7 +28,10 @@ export function SiteFooter({
 }) {
   // The feed route resolves the same way /v1/status does, so handing it this
   // page's host gets the right feed without adding a field to the payload.
-  const feedUrl = `${API_URL}/v1/feed.xml${host ? `?host=${encodeURIComponent(host)}` : ""}`;
+  const apiOrigin = publicApiOrigin();
+  const feedUrl = apiOrigin
+    ? `${apiOrigin}/v1/feed.xml${host ? `?host=${encodeURIComponent(host)}` : ""}`
+    : null;
 
   const contactHref = safeLinkUrl(contactUrl);
   const homepageHref = safeLinkUrl(homepageUrl);
@@ -36,7 +39,7 @@ export function SiteFooter({
   const links = [
     contactHref ? { label: "Contact", href: contactHref } : null,
     homepageHref ? { label: "Homepage", href: homepageHref } : null,
-    showFeed ? { label: "RSS", href: feedUrl } : null,
+    showFeed && feedUrl ? { label: "RSS", href: feedUrl } : null,
   ].filter((l): l is { label: string; href: string } => l !== null);
 
   return (

@@ -10,6 +10,7 @@ import { signIn } from "~/auth";
 import { logAudit } from "~/lib/audit";
 import { clientIp } from "~/lib/client-ip";
 import { isOperator } from "~/lib/operator";
+import { isUniqueViolation } from "~/lib/pg-errors";
 import { signupsEnabled } from "~/lib/signups";
 import { newWorkspaceSlug, unclaimedAccount } from "~/lib/workspace";
 import { parseOrFlash } from "~/lib/zod-flash";
@@ -89,7 +90,13 @@ export async function signUp(formData: FormData) {
       const [user] = existing
         ? await tx
             .update(schema.users)
-            .set({ passwordHash, role: "admin", isActive: true, updatedAt: new Date() })
+            .set({
+              passwordHash,
+              role: "admin",
+              isActive: true,
+              sessionsValidAfter: new Date(),
+              updatedAt: new Date(),
+            })
             .where(and(eq(schema.users.id, existing.id), unclaimedAccount))
             .returning({ id: schema.users.id })
         : await tx
@@ -126,7 +133,7 @@ export async function signUp(formData: FormData) {
       return { userId: user.id, workspaceId: workspace.id };
     });
   } catch (err) {
-    if (err instanceof EmailTaken || String(err).includes("23505") || /unique/i.test(String(err))) {
+    if (err instanceof EmailTaken || isUniqueViolation(err)) {
       redirect(withToastRedirect(PATH, "That email or address was just taken", "error"));
     }
     throw err;

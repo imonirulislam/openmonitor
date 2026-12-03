@@ -9,10 +9,10 @@ import {
 import { PlusIcon } from "lucide-react";
 import Link from "next/link";
 import { HeartbeatsTable } from "~/components/heartbeats-table";
-import { getCurrentWorkspaceId } from "~/lib/workspace";
+import { canEdit, getCurrentWorkspace } from "~/lib/workspace";
 
 export default async function HeartbeatsIndex() {
-  const workspaceId = await getCurrentWorkspaceId();
+  const { workspaceId, role } = await getCurrentWorkspace();
   const rows = await db()
     .select()
     .from(schema.heartbeatMonitors)
@@ -28,11 +28,13 @@ export default async function HeartbeatsIndex() {
             Push-based monitors. Cron jobs hit a token URL on each run; we alert when pings stop.
           </SectionDescription>
         </SectionHeader>
-        <Button asChild size="sm">
-          <Link href="/heartbeats/new">
-            <PlusIcon /> New heartbeat
-          </Link>
-        </Button>
+        {canEdit(role) ? (
+          <Button asChild size="sm">
+            <Link href="/heartbeats/new">
+              <PlusIcon /> New heartbeat
+            </Link>
+          </Button>
+        ) : null}
       </SectionHeaderRow>
 
       <HeartbeatsTable

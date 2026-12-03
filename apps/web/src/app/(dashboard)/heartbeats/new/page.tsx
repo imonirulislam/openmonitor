@@ -12,9 +12,12 @@ import {
   Textarea,
 } from "@openmonitor/ui";
 import { LIMITS } from "@openmonitor/validators";
+import { notFound } from "next/navigation";
 import { createHeartbeat } from "~/lib/actions/heartbeats";
+import { canEdit, getCurrentWorkspace } from "~/lib/workspace";
 
-export default function NewHeartbeatPage() {
+export default async function NewHeartbeatPage() {
+  if (!canEdit((await getCurrentWorkspace()).role)) notFound();
   return (
     <div className="flex flex-col gap-6">
       <FormCard asForm action={createHeartbeat}>

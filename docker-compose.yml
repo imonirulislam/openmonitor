@@ -9,9 +9,26 @@ x-dev-secrets:
   cron: &dev-cron-secret ${CRON_SECRET:-local-dev-only-cron-secret-not-for-production}
   page-unlock: &dev-page-unlock-secret ${PAGE_UNLOCK_SECRET:-local-dev-only-page-unlock-secret-not-for-production}
 
+# ClickHouse accounts. `default` is the admin: no password here, reachable only
+# on loopback, used by migrate and the seed. migrate creates om_app with SELECT
+# and INSERT on monitor_runs, and web, api and notifier connect as that.
+# Host-side `bun run dev` needs nothing new: with no CLICKHOUSE_USER in .env it
+# connects as `default`.
+x-clickhouse:
+  app: &ch-app
+    CLICKHOUSE_URL: http://clickhouse:8123
+    CLICKHOUSE_USER: om_app
+    CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-local-dev-only-clickhouse-password-not-for-production}
+  admin: &ch-admin
+    CLICKHOUSE_URL: http://clickhouse:8123
+    CLICKHOUSE_ADMIN_USER: default
+    CLICKHOUSE_ADMIN_PASSWORD: ""
+    CLICKHOUSE_USER: om_app
+    CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-local-dev-only-clickhouse-password-not-for-production}
+
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine
     container_name: open-monitor-postgres
     restart: unless-stopped
     environment:
@@ -33,11 +50,16 @@ services:
   # what makes 90 days of history across several regions fit in a free-tier
   # database. Everything relational stays in Postgres.
   clickhouse:
-    image: clickhouse/clickhouse-server:24-alpine
+    # The release the floating 24-alpine tag has pointed at since 2024-11, so
+    # the pin changes no bytes. Moving to a newer line is its own change.
+    image: clickhouse/clickhouse-server:24.10.2.80-alpine
     container_name: open-monitor-clickhouse
     restart: unless-stopped
     environment:
-      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      # Lets `default` run CREATE USER and GRANT, which migrate needs for om_app.
+      # It is config the entrypoint rewrites on every start, so it applies to an
+      # existing volume too; om_app itself is stored on the volume.
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     ports:
       - "127.0.0.1:5435:8123"
     volumes:
@@ -61,7 +83,8 @@ services:
   #
   # Sign in with username `default` and no password — the login *is* a
   # ClickHouse connection test, so those are ClickHouse's credentials, not
-  # ch-ui's.
+  # ch-ui's. `default` is the admin account here; om_app also works and can
+  # only read and append monitor_runs.
   #
   # No volume on purpose. ch-ui persists connections in /app/data, and a stale
   # one pointing at the wrong host survives config changes and fails login with
@@ -73,7 +96,7 @@ services:
   # ClickHouse has them — see deploy/vm for how it's exposed on a real host.
   ch-ui:
     profiles: ["tools"]
-    image: ghcr.io/caioricciuti/ch-ui:latest
+    image: ghcr.io/caioricciuti/ch-ui:v2.34.0
     container_name: open-monitor-ch-ui
     restart: unless-stopped
     environment:
@@ -92,12 +115,17 @@ services:
   # this unwraps it. Production talks to Neon directly and leaves NEON_WS_PROXY
   # unset, so the only difference between here and there is one env var.
   wsproxy:
-    image: ghcr.io/neondatabase/wsproxy:latest
+    # Upstream publishes only :latest, so this is pinned by digest.
+    image: ghcr.io/neondatabase/wsproxy@sha256:7f2e2149aa6a57ba382a140102fba44f5053f3e44389ccc18adcecf896054efb
     container_name: open-monitor-wsproxy
     restart: unless-stopped
     environment:
       APPEND_PORT: "postgres:5432"
-      ALLOW_ADDR_REGEX: ".*"
+      # The driver sends no address (packages/db/src/neon.ts sets wsProxy as a
+      # function), so the target is always exactly APPEND_PORT — for services in
+      # here and for `bun run dev` on the host alike. Anything a client adds is
+      # prepended to it and fails this match.
+      ALLOW_ADDR_REGEX: "^postgres:5432$$"
     # Published so `bun run dev` on the host reaches it too, the same way it
     # reaches Postgres on 5433.
     ports:
@@ -119,7 +147,7 @@ services:
     environment:
       DATABASE_URL: postgres://openmonitor:openmonitor@postgres:5432/open_monitor
       NEON_WS_PROXY: wsproxy:80
-      CLICKHOUSE_URL: http://clickhouse:8123
+      <<: *ch-admin
       NODE_ENV: production
     depends_on:
       postgres:
@@ -130,7 +158,8 @@ services:
         condition: service_started
     working_dir: /repo
     # Both stores. Postgres runs its numbered migration chain; ClickHouse has a
-    # single append-only table applied with CREATE IF NOT EXISTS.
+    # single append-only table applied with CREATE IF NOT EXISTS, then the
+    # om_app account and its grants.
     command:
       - sh
       - -c
@@ -140,7 +169,8 @@ services:
 
   # Demo data — opt in with: docker compose --profile seed up seed
   # Kept out of the default `up` so a real deployment never gets a known-password
-  # admin user or example monitors.
+  # admin user or example monitors. The seed also refuses any DATABASE_URL host
+  # other than localhost or `postgres` unless SEED_ALLOW=1.
   seed:
     profiles: ["seed"]
     build:
@@ -151,9 +181,9 @@ services:
     environment:
       DATABASE_URL: postgres://openmonitor:openmonitor@postgres:5432/open_monitor
       NEON_WS_PROXY: wsproxy:80
-      CLICKHOUSE_URL: http://clickhouse:8123
+      # Admin too: clearing the previous seed's rows is a DELETE, which om_app lacks.
+      <<: *ch-admin
       PROBE_TOKEN: ${PROBE_TOKEN:-omp_dev_local_change_me}
-      NODE_ENV: production
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -169,7 +199,7 @@ services:
     environment:
       DATABASE_URL: postgres://openmonitor:openmonitor@postgres:5432/open_monitor
       NEON_WS_PROXY: wsproxy:80
-      CLICKHOUSE_URL: http://clickhouse:8123
+      <<: *ch-app
       PROBE_API_KEY: *dev-probe-api-key
       CRON_SECRET: *dev-cron-secret
       PAGE_UNLOCK_SECRET: *dev-page-unlock-secret
@@ -199,7 +229,7 @@ services:
     environment:
       DATABASE_URL: postgres://openmonitor:openmonitor@postgres:5432/open_monitor
       NEON_WS_PROXY: wsproxy:80
-      CLICKHOUSE_URL: http://clickhouse:8123
+      <<: *ch-app
       NODE_ENV: production
       PORT: "5004"
       # Container deployment: this process paces itself. Set to "off" and drive
@@ -230,13 +260,14 @@ services:
     environment:
       DATABASE_URL: postgres://openmonitor:openmonitor@postgres:5432/open_monitor
       NEON_WS_PROXY: wsproxy:80
-      CLICKHOUSE_URL: http://clickhouse:8123
+      <<: *ch-app
       # Who may manage shared probe locations and open Settings → System.
       # Empty means nobody.
       OPERATOR_EMAILS: ${OPERATOR_EMAILS-admin@openmonitor.local}
       AUTH_SECRET: *dev-auth-secret
       AUTH_URL: http://localhost:5001
       API_URL: http://api:5002
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5002}
       # Same value as api: custom domains under it are refused at save time.
       STATUS_PAGE_ROOT_DOMAIN: ${STATUS_PAGE_ROOT_DOMAIN-openmonitor.app}
       PROBE_API_KEY: *dev-probe-api-key
@@ -280,12 +311,16 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/marketing.Dockerfile
+      # Prerendered pages: the links are fixed at build, so they are build args.
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:5001}
+        NEXT_PUBLIC_STATUS_PAGE_URL: ${NEXT_PUBLIC_STATUS_PAGE_URL:-http://localhost:5003}
+        NEXT_PUBLIC_REPO_URL: ${NEXT_PUBLIC_REPO_URL:-}
+        NEXT_PUBLIC_SIGNUPS_ENABLED: ${NEXT_PUBLIC_SIGNUPS_ENABLED:-}
     container_name: open-monitor-marketing
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:5001}
-      NEXT_PUBLIC_STATUS_PAGE_URL: ${NEXT_PUBLIC_STATUS_PAGE_URL:-http://localhost:5003}
     ports:
       - "127.0.0.1:5005:5005"
 

@@ -1,0 +1,87 @@
+# Needs a CNI that enforces NetworkPolicy (Calico, Cilium, or the VPC CNI with
+# its network policy agent enabled). On a CNI that does not, these objects are
+# accepted and silently do nothing.
+#
+# Ingress is denied by default, then opened per app. Egress is restricted only
+# for the checker, because its targets are tenant input.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: open-monitor
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# The public apps, from the load balancer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-lb-to-public-apps
+  namespace: open-monitor
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [web, api, status-page, marketing] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # TODO: the CIDR your load balancer reaches pods from — the VPC or its
+        # LB subnets for an ALB in ip mode. For an in-cluster controller
+        # (nginx), replace with a namespaceSelector for its namespace.
+        - ipBlock: { cidr: 10.0.0.0/16 }
+      ports:
+        - { protocol: TCP, port: 5001 }
+        - { protocol: TCP, port: 5002 }
+        - { protocol: TCP, port: 5003 }
+        - { protocol: TCP, port: 5005 }
+---
+# The api, from the pods that call it. The notifier takes no inbound traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-apps-to-api
+  namespace: open-monitor
+spec:
+  podSelector: { matchLabels: { app: api } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [web, status-page, checker] }
+      ports:
+        - { protocol: TCP, port: 5002 }
+---
+# The checker may reach DNS, the api, and the public internet. Private, CGNAT
+# and link-local ranges are cut here as well as in the checker's own guard
+# (netguard.go), so a bypass of one still meets the other. IPv4 only: on a
+# dual-stack cluster add the matching ::/0 rule.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: checker-egress
+  namespace: open-monitor
+spec:
+  podSelector: { matchLabels: { app: checker } }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector: { matchLabels: { app: api } }
+      ports:
+        - { protocol: TCP, port: 5002 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10

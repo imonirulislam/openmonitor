@@ -10,9 +10,19 @@ spec:
   template:
     metadata: { labels: { app: status-page } }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Numeric: the image's USER is a name, which runAsNonRoot cannot verify.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: status-page
-          image: REGISTRY/open-monitor-page:latest
+          image: REGISTRY/open-monitor-page:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           ports:
             - containerPort: 5003
           env:
@@ -20,7 +30,7 @@ spec:
             - { name: API_URL, value: "http://api.open-monitor.svc.cluster.local" }
             # TODO: replace public-facing URL
             - { name: NEXT_PUBLIC_API_URL, value: "https://status-api.example.com" }
-            - { name: NEXT_PUBLIC_STATUS_TITLE, value: "Azerion Status" }
+            - { name: NEXT_PUBLIC_STATUS_TITLE, value: "OpenMonitor" }
             - { name: NEXT_PUBLIC_STATUS_DESCRIPTION, value: "Live status for your services" }
           readinessProbe:
             httpGet: { path: /, port: 5003 }

@@ -10,10 +10,20 @@ spec:
   template:
     metadata: { labels: { app: web } }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Numeric: the image's USER is a name, which runAsNonRoot cannot verify.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: web
-          # TODO: replace with your registry path
-          image: REGISTRY/open-monitor-web:latest
+          # TODO: your registry path and the tag (or digest) you pushed
+          image: REGISTRY/open-monitor-web:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           ports:
             - containerPort: 5001
           env:
@@ -27,8 +37,14 @@ spec:
             - { name: NEXT_PUBLIC_API_URL, value: "https://status-api.example.com" }
             # Only when pages are served at <slug>.<root>; same value on api.
             # - { name: STATUS_PAGE_ROOT_DOMAIN, value: "status.example.com" }
-          envFrom:
-            - secretRef: { name: open-monitor-secrets }
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: DATABASE_URL } } }
+            - { name: PROBE_API_KEY, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: PROBE_API_KEY } } }
+            - { name: CLICKHOUSE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_URL } } }
+            - { name: CLICKHOUSE_USER, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_USER } } }
+            - { name: CLICKHOUSE_PASSWORD, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_PASSWORD } } }
+            # Web-only Secret: AUTH_SECRET signs every admin session, so no other pod holds it.
+            - { name: AUTH_SECRET, valueFrom: { secretKeyRef: { name: open-monitor-web-secrets, key: AUTH_SECRET } } }
+            - { name: OPERATOR_EMAILS, valueFrom: { secretKeyRef: { name: open-monitor-web-secrets, key: OPERATOR_EMAILS, optional: true } } }
           readinessProbe:
             httpGet: { path: /login, port: 5001 }
             initialDelaySeconds: 10

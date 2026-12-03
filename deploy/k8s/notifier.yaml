@@ -10,14 +10,28 @@ spec:
   template:
     metadata: { labels: { app: notifier } }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Numeric: the image's USER is a name, which runAsNonRoot cannot verify.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: notifier
-          image: REGISTRY/open-monitor-notifier:latest
+          image: REGISTRY/open-monitor-notifier:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           env:
             - { name: NODE_ENV, value: production }
             - { name: POLL_INTERVAL_MS, value: "5000" }
-          envFrom:
-            - secretRef: { name: open-monitor-secrets }
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: DATABASE_URL } } }
+            - { name: CRON_SECRET, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CRON_SECRET, optional: true } } }
+            # Down alerts carry a region/cause verdict read from monitor_runs.
+            - { name: CLICKHOUSE_URL, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_URL } } }
+            - { name: CLICKHOUSE_USER, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_USER } } }
+            - { name: CLICKHOUSE_PASSWORD, valueFrom: { secretKeyRef: { name: open-monitor-secrets, key: CLICKHOUSE_PASSWORD } } }
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { cpu: 250m, memory: 256Mi }

@@ -1,10 +1,10 @@
-import { asc, db, eq, hitRateLimit, schema } from "@openmonitor/db";
+import { and, asc, db, eq, hitRateLimit, schema } from "@openmonitor/db";
 import { email, loginPassword } from "@openmonitor/validators";
 import { CredentialsSignin } from "next-auth";
 import type { Provider } from "next-auth/providers";
 import Credentials from "next-auth/providers/credentials";
 import { z } from "zod";
-import { verifyPassword } from "./password";
+import { hashPassword, needsRehash, verifyPassword } from "./password";
 
 const credentialsSchema = z.object({
   email: email(),
@@ -120,6 +120,18 @@ export function buildProviders(): Provider[] {
             .set({ lastLoginAt: new Date() })
             .where(eq(schema.users.id, user.id));
         } catch {}
+
+        if (needsRehash(user.passwordHash)) {
+          try {
+            await db()
+              .update(schema.users)
+              .set({ passwordHash: await hashPassword(password) })
+              // Matching the old hash keeps this from undoing a password change made meanwhile.
+              .where(
+                and(eq(schema.users.id, user.id), eq(schema.users.passwordHash, user.passwordHash)),
+              );
+          } catch {}
+        }
 
         return {
           id: user.id,

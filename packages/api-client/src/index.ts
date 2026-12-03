@@ -14,7 +14,10 @@ export type StatusIncident = {
   startedAt: string;
   resolvedAt: string | null;
   affected: AffectedMonitor[];
+  /** The opening update and the most recent ones; a long incident is cut in the middle. */
   updates: IncidentUpdateEntry[];
+  /** How many updates the incident has, when `updates` was cut. */
+  updateCount?: number;
   latestUpdate: string | null;
 };
 
@@ -172,12 +175,10 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     const qs = params.toString();
-    return this.get<StatusSummary>(`/v1/status${qs ? `?${qs}` : ""}`);
+    return this.get<StatusSummary>(`/v1/status${qs ? `?${qs}` : ""}`, options.unlock);
   }
 
-  /** Histories for several monitors in one request; keyed by the caller's slug order. */
   /** Latency percentiles for the metrics tab, one request for the whole page. */
   async getMonitorPercentiles(
     slugs: string[],
@@ -197,13 +198,14 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     const res = await this.get<{ monitors: LatencyPercentiles[] }>(
       `/v1/monitors/latency?${params.toString()}`,
+      options.unlock,
     );
     return res.monitors;
   }
 
+  /** Histories for several monitors in one request; keyed by the caller's slug order. */
   async getMonitorHistories(
     slugs: string[],
     options: {
@@ -224,9 +226,9 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     const res = await this.get<{ monitors: MonitorHistory[] }>(
       `/v1/monitors/history?${params.toString()}`,
+      options.unlock,
     );
     return res.monitors;
   }
@@ -248,9 +250,9 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     return this.get<MonitorHistory>(
       `/v1/monitors/${encodeURIComponent(slug)}/history?${params.toString()}`,
+      options.unlock,
     );
   }
 
@@ -268,9 +270,9 @@ export class ApiClient {
     if (options.workspace) params.set("workspace", options.workspace);
     if (options.page) params.set("page", options.page);
     if (options.host) params.set("host", options.host);
-    if (options.unlock) params.set("unlock", options.unlock);
     return this.get<MonitorLatency>(
       `/v1/monitors/${encodeURIComponent(slug)}/latency?${params.toString()}`,
+      options.unlock,
     );
   }
 
@@ -308,9 +310,14 @@ export class ApiClient {
     return { token: json.token ?? "", protected: json.protected !== false };
   }
 
-  private async get<T>(path: string): Promise<T> {
+  // The unlock token goes in a header: a query string ends up in access logs.
+  private async get<T>(path: string, unlock?: string): Promise<T> {
     const res = await this.fetchFn(`${this.baseUrl}${path}`, {
-      headers: { accept: "application/json", ...this.headers },
+      headers: {
+        accept: "application/json",
+        ...this.headers,
+        ...(unlock ? { authorization: `Bearer ${unlock}` } : {}),
+      },
       cache: "no-store",
     });
     if (!res.ok) {

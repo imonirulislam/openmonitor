@@ -128,7 +128,7 @@ export async function MonitorDetailPageView({
         }}
         initialHistory={initialHistory}
         incidentCount={monitorIncidents.length}
-        scope={{ workspace, page, host, unlock }}
+        scope={{ workspace, page }}
       />
 
       <Card className="p-5">

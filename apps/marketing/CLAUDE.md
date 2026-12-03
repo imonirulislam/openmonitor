@@ -13,6 +13,8 @@ client-side so a failure degrades the widget, not the page.
 
 The only thing it knows about other services is their URLs: `NEXT_PUBLIC_APP_URL`,
 `NEXT_PUBLIC_STATUS_PAGE_URL`, `NEXT_PUBLIC_REPO_URL`. Defaults are the local compose ports.
+The pages are prerendered, so these are read at build time: Docker takes them as build args,
+and a runtime env var does nothing.
 
 ## Copy
 

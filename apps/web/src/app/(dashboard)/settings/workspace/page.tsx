@@ -16,6 +16,8 @@ import {
 } from "@openmonitor/ui";
 import { LIMITS } from "@openmonitor/validators";
 import { createWorkspace, deleteWorkspace, renameWorkspace } from "~/lib/actions/workspace";
+import { isOperator } from "~/lib/operator";
+import { signupsEnabled } from "~/lib/signups";
 import { getCurrentWorkspace } from "~/lib/workspace";
 
 export default async function WorkspaceSettingsPage({
@@ -32,6 +34,7 @@ export default async function WorkspaceSettingsPage({
     .limit(1);
   if (!workspace) throw new Error("workspace not found");
   const isAdmin = ws.role === "admin";
+  const canCreate = signupsEnabled() || isOperator(ws.email);
 
   return (
     <div className="flex flex-col gap-6">
@@ -90,7 +93,18 @@ export default async function WorkspaceSettingsPage({
           </FormCardFooter>
         </FormCard>
 
-        {showCreate ? (
+        {showCreate && !canCreate ? (
+          <FormCard>
+            <FormCardHeader>
+              <FormCardTitle>New workspace</FormCardTitle>
+              <FormCardDescription>
+                Signups are closed on this instance, so new workspaces are created by its operator.
+              </FormCardDescription>
+            </FormCardHeader>
+          </FormCard>
+        ) : null}
+
+        {showCreate && canCreate ? (
           <FormCard asForm action={createWorkspace}>
             <FormCardHeader>
               <FormCardTitle>New workspace</FormCardTitle>

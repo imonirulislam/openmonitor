@@ -10,19 +10,28 @@ spec:
   template:
     metadata: { labels: { app: marketing } }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Numeric: the image's USER is a name, which runAsNonRoot cannot verify.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: marketing
-          image: REGISTRY/open-monitor-marketing:latest
+          image: REGISTRY/open-monitor-marketing:TAG
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           ports:
             - containerPort: 5005
           # No datastore and no API. The marketing site renders static pages and
           # links out, so it keeps serving through an outage of everything else.
+          # Its links (NEXT_PUBLIC_APP_URL, NEXT_PUBLIC_STATUS_PAGE_URL,
+          # NEXT_PUBLIC_REPO_URL) are build args of the image, not env here: the
+          # pages are prerendered, so a runtime value does nothing.
           env:
             - { name: NODE_ENV, value: production }
-            # TODO: replace with your public hostnames
-            - { name: NEXT_PUBLIC_APP_URL, value: "https://app.example.com" }
-            - { name: NEXT_PUBLIC_STATUS_PAGE_URL, value: "https://status.example.com" }
-            - { name: NEXT_PUBLIC_REPO_URL, value: "https://github.com/imonirulislam/openmonitor" }
           readinessProbe:
             httpGet: { path: /, port: 5005 }
             initialDelaySeconds: 10

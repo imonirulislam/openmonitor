@@ -9,9 +9,12 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -35,6 +38,12 @@ func main() {
 	// The region is a property of the token, resolved server-side, so the
 	// checker no longer knows or asserts where it is running.
 	log.Printf("checker starting api=%s", cfg.APIBaseURL)
+	if apiURLIsPlaintext(cfg.APIBaseURL) {
+		if parseBoolEnv("CHECKER_REQUIRE_HTTPS", false) {
+			log.Fatalf("API_URL %s is plaintext http to a remote host and CHECKER_REQUIRE_HTTPS is set", cfg.APIBaseURL)
+		}
+		log.Printf("WARNING: API_URL %s is plaintext http to a remote host: PROBE_TOKEN and every probe result cross the network unencrypted. Use https://, or set CHECKER_REQUIRE_HTTPS=1 to refuse to start", cfg.APIBaseURL)
+	}
 	if cfg.AllowPrivateTargets {
 		log.Printf("private targets ALLOWED (CHECKER_ALLOW_PRIVATE_TARGETS=true): probes may reach loopback and private addresses; link-local and metadata stay blocked")
 	} else {
@@ -54,6 +63,23 @@ func main() {
 
 	r := NewRunner(cfg)
 	r.Run(ctx)
+}
+
+// Loopback and single-label hosts (compose or same-namespace service names)
+// stay on the host or its private network, so http there is not flagged.
+func apiURLIsPlaintext(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	host := strings.TrimSuffix(u.Hostname(), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	return strings.Contains(host, ".")
 }
 
 func envOr(key, def string) string {

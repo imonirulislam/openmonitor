@@ -131,9 +131,8 @@ export async function resolveStatusPage(
 export type ResolvedPage = NonNullable<Awaited<ReturnType<typeof resolveStatusPage>>>;
 
 /**
- * Pulls an unlock token from either the `Authorization: Bearer <t>` header or
- * the `?unlock=<t>` query param. The status-page server sets it as a query
- * param (simpler than threading custom headers through the api-client).
+ * The unlock token: `Authorization: Bearer <t>` first, `?unlock=<t>` second.
+ * The query form is what older status-page builds send and is on its way out.
  */
 export function readUnlockToken(c: Context): string | undefined {
   const auth = c.req.header("authorization");

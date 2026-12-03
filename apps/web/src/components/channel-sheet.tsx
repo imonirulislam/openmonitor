@@ -25,7 +25,7 @@ export function ChannelSheet({
   subscribed,
 }: {
   action: (formData: FormData) => void | Promise<void>;
-  channel: { id: string; name: string; webhookUrl: string; enabled: boolean };
+  channel: { id: string; name: string; enabled: boolean };
   monitors: PickerItem[];
   subscribed: string[];
 }) {
@@ -66,10 +66,13 @@ export function ChannelSheet({
               id={`webhook-${channel.id}`}
               name="webhookUrl"
               type="url"
-              defaultValue={channel.webhookUrl}
-              required
+              autoComplete="off"
+              placeholder="https://hooks.slack.com/services/••••••••"
               maxLength={LIMITS.slackWebhookUrl}
             />
+            <p className="text-muted-foreground text-xs">
+              The saved URL is not shown. Leave blank to keep it, or paste a new one to replace it.
+            </p>
           </div>
 
           <label className="flex items-center gap-2">
