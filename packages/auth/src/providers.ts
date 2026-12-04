@@ -1,9 +1,19 @@
 import { and, asc, db, eq, hitRateLimit, schema } from "@openmonitor/db";
 import { email, loginPassword } from "@openmonitor/validators";
+import { cookies } from "next/headers";
 import { CredentialsSignin } from "next-auth";
 import type { Provider } from "next-auth/providers";
 import Credentials from "next-auth/providers/credentials";
 import { z } from "zod";
+import { secureCookies } from "./cookies";
+import {
+  cookieValue,
+  DEVICE_MAX_AGE_SECONDS,
+  deviceCookieName,
+  issueDeviceToken,
+  readDeviceToken,
+  trustedDevice,
+} from "./device";
 import { hashPassword, needsRehash, verifyPassword } from "./password";
 
 const credentialsSchema = z.object({
@@ -12,8 +22,9 @@ const credentialsSchema = z.object({
 });
 
 const LOGIN_PER_EMAIL_AND_IP = { limit: 10, windowSeconds: 15 * 60 };
-// Loose on purpose: anyone can name a victim's email, so this must not work as a lockout.
+// Anyone can fill this for a victim's email, so a browser that signed in before skips it.
 const LOGIN_PER_EMAIL = { limit: 100, windowSeconds: 60 * 60 };
+const LOGIN_PER_DEVICE = { limit: 10, windowSeconds: 15 * 60 };
 
 class RateLimitedSignin extends CredentialsSignin {
   override code = "rate_limited";
@@ -53,6 +64,25 @@ export function clientIpFromHeaders(headers: Headers): string {
   return cleanIp(hops[hops.length - 1]) ?? "unknown";
 }
 
+function authSecret(): string | undefined {
+  return process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
+}
+
+async function rememberDevice(userId: string, secret: string): Promise<void> {
+  const secure = secureCookies();
+  try {
+    (await cookies()).set(deviceCookieName(secure), issueDeviceToken(userId, secret), {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      secure,
+      maxAge: DEVICE_MAX_AGE_SECONDS,
+    });
+  } catch {
+    // No cookie jar outside a request; without the cookie the per-email ceiling still applies.
+  }
+}
+
 /**
  * Credentials (email + password) provider — primary auth method for v1.
  * SSO providers (Google, JumpCloud OIDC, …) are added by appending entries
@@ -81,18 +111,35 @@ export function buildProviders(): Provider[] {
         );
         // Before the per-email hit: one address must not be able to fill the email's bucket alone.
         if (!pair.allowed) throw new RateLimitedSignin();
-        const perEmail = await hitRateLimit(
-          `login:${email}`,
-          LOGIN_PER_EMAIL.limit,
-          LOGIN_PER_EMAIL.windowSeconds,
-        );
-        if (!perEmail.allowed) throw new RateLimitedSignin();
 
         const [user] = await db()
           .select()
           .from(schema.users)
           .where(eq(schema.users.email, email))
           .limit(1);
+
+        const secret = authSecret();
+        const device = secret
+          ? trustedDevice(
+              readDeviceToken(
+                cookieValue(request.headers.get("cookie"), deviceCookieName(secureCookies())),
+                secret,
+              ),
+              user,
+            )
+          : null;
+        const bucket = device
+          ? await hitRateLimit(
+              `login-device:${device.id}`,
+              LOGIN_PER_DEVICE.limit,
+              LOGIN_PER_DEVICE.windowSeconds,
+            )
+          : await hitRateLimit(
+              `login:${email}`,
+              LOGIN_PER_EMAIL.limit,
+              LOGIN_PER_EMAIL.windowSeconds,
+            );
+        if (!bucket.allowed) throw new RateLimitedSignin();
 
         if (!user || !user.passwordHash || !user.isActive) return null;
         const ok = await verifyPassword(user.passwordHash, password);
@@ -132,6 +179,8 @@ export function buildProviders(): Provider[] {
               );
           } catch {}
         }
+
+        if (secret) await rememberDevice(user.id, secret);
 
         return {
           id: user.id,

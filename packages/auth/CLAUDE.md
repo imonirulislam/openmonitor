@@ -28,6 +28,16 @@ Auth.js v5 (NextAuth) with the Drizzle adapter. Used by `apps/web` (admin).
 - Over https the session and callback-url cookies are `__Host-authjs.*`, so a tenant status
   page on a sibling subdomain can't shadow them. Don't add a `domain` to them.
 
+## Login limits
+
+- 10 per 15 min per email + IP, always.
+- 100 per hour per email. Anyone can fill it for a victim, so a browser that has signed in to
+  that account before skips it and gets 10 per 15 min of its own instead.
+- That browser is known by the device cookie in `src/device.ts`: HMAC-signed with a key derived
+  from `AUTH_SECRET`, 180 days, `__Host-openmonitor_device` over https. Reissued on every
+  sign-in; dead once `sessions_valid_after` passes its issue time or the user is deactivated.
+- It is written through `next/headers` from `authorize`, so `providers.ts` only runs inside Next.
+
 ## Adding a new SSO provider
 
 1. Open `src/providers.ts`. Pick the matching pattern in the commented examples (Google or JumpCloud).
