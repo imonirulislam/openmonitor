@@ -2,6 +2,8 @@ import { Button, Card, CardContent, Input, Label } from "@openmonitor/ui";
 import { LIMITS } from "@openmonitor/validators";
 import { ActivityIcon } from "lucide-react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { AuthError, CredentialsSignin } from "next-auth";
 import { signIn } from "~/auth";
 import { signupsEnabled } from "~/lib/signups";
 
@@ -54,11 +56,19 @@ async function LoginForm({ searchParamsPromise }: { searchParamsPromise: Promise
           <form
             action={async (formData) => {
               "use server";
-              await signIn("credentials", {
-                email: formData.get("email"),
-                password: formData.get("password"),
-                redirectTo: callbackUrl,
-              });
+              try {
+                await signIn("credentials", {
+                  email: formData.get("email"),
+                  password: formData.get("password"),
+                  redirectTo: callbackUrl,
+                });
+              } catch (err) {
+                // Called from an action, Auth.js throws a failed sign-in instead of redirecting.
+                if (!(err instanceof AuthError)) throw err;
+                const query = new URLSearchParams({ error: err.type, callbackUrl });
+                if (err instanceof CredentialsSignin) query.set("code", err.code);
+                redirect(`/login?${query}`);
+              }
             }}
             className="flex flex-col gap-4"
           >
