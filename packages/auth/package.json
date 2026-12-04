@@ -29,5 +29,8 @@
     "@openmonitor/tsconfig": "workspace:*",
     "@types/node": "^20.16.0",
     "typescript": "^5.6.3"
+  },
+  "peerDependencies": {
+    "next": "^15.5.29"
   }
 }
